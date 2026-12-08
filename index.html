@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#06080b">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>ДАЛЬТОНИК — кооп для двоих</title>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="stage"></div>
+  <div id="vignette"></div>
+
+  <div id="loading" class="center-msg">Загрузка 3D…</div>
+  <div id="rotate" class="center-msg"><div style="text-align:center"><div style="font-size:56px">📱↻</div>Поверните телефон горизонтально</div></div>
+
+  <!-- ───── Авторизация ───── -->
+  <section id="screen-auth" class="screen hidden">
+    <div class="card auth-card">
+      <h1 class="logo">ДАЛЬТОНИК</h1>
+      <p class="tagline">Один видит бомбу, но не видит цвета.<br>Другой знает цвет, но не видит бомбу.</p>
+      <div class="tabs" id="auth-tabs">
+        <button data-tab="login" class="active">Вход</button>
+        <button data-tab="register">Регистрация</button>
+      </div>
+      <form id="auth-form" autocomplete="on">
+        <label id="nick-row" class="hidden">Ник<input id="f-nick" name="nickname" maxlength="16" autocomplete="nickname" placeholder="Волк"></label>
+        <label>Почта<input id="f-email" type="email" name="email" autocomplete="email" placeholder="you@gmail.com" required></label>
+        <label>Пароль<input id="f-pass" type="password" name="password" autocomplete="current-password" minlength="6" placeholder="от 6 символов" required></label>
+        <button class="btn primary" id="auth-submit" type="submit">Войти</button>
+      </form>
+      <button class="btn big" id="btn-guest" type="button">👤 Играть как гость</button>
+      <div class="divider"><span>или</span></div>
+      <div class="oauth">
+        <div id="google-btn"></div>
+        <a id="yandex-btn" class="btn yandex hidden" href="#"><b>Я</b> Войти через Яндекс</a>
+        <p id="oauth-none" class="muted small hidden">Вход через Google/Яндекс включится, когда в настройках сервера появятся GOOGLE_CLIENT_ID / YANDEX_CLIENT_ID.</p>
+      </div>
+      <p id="auth-error" class="error"></p>
+    </div>
+  </section>
+
+  <!-- ───── Главное меню ───── -->
+  <section id="screen-menu" class="screen hidden">
+    <header class="topbar">
+      <div class="logo small">ДАЛЬТОНИК</div>
+      <div class="spacer"></div>
+      <div class="me"><b id="me-nick"></b><span id="me-stats" class="muted small"></span></div>
+      <button class="btn small hidden" id="btn-upgrade">💾 Сохранить аккаунт</button>
+      <button class="icon-btn" id="btn-nick" title="Сменить ник">✎</button>
+      <button class="icon-btn q-btn" title="Качество графики">⚙</button>
+      <button class="icon-btn" id="btn-help" title="Как играть">?</button>
+      <button class="icon-btn" id="btn-mute" title="Звук">🔊</button>
+      <button class="icon-btn" id="btn-logout" title="Выйти">⏻</button>
+    </header>
+    <main class="menu-grid">
+      <div class="card play-card">
+        <h2>Операция</h2>
+        <p class="muted">Играют двое, каждый на своём устройстве. Выберите друга справа и нажмите 🎮 — лобби создастся само.</p>
+        <button class="btn primary big" id="btn-bot">🤖 Играть с ботом Лисой</button>
+        <p class="muted small">Лиса понимает текст и голос (🎤) и отвечает письменно.</p>
+        <div class="join-row">
+          <input id="join-code" maxlength="5" placeholder="КОД" autocapitalize="characters" autocomplete="off">
+          <button class="btn" id="btn-join">Войти по коду</button>
+        </div>
+      </div>
+      <aside class="card friends-card">
+        <div class="tabs" id="friend-tabs">
+          <button data-ft="list" class="active">Друзья <i id="cnt-friends"></i></button>
+          <button data-ft="req">Заявки <i id="cnt-req"></i></button>
+          <button data-ft="find">Поиск</button>
+        </div>
+        <div id="ft-list" class="ft"></div>
+        <div id="ft-req" class="ft hidden"></div>
+        <div id="ft-find" class="ft hidden">
+          <form id="find-form" class="inline-form"><input id="find-q" placeholder="Ник игрока" maxlength="16" autocomplete="off"><button class="btn" type="submit">Найти</button></form>
+          <div id="find-results"></div>
+        </div>
+      </aside>
+    </main>
+  </section>
+
+  <!-- ───── Комната (лобби) ───── -->
+  <section id="screen-room" class="screen hidden">
+    <header class="topbar">
+      <div class="logo small">ДАЛЬТОНИК</div>
+      <div class="spacer"></div>
+      <button class="icon-btn q-btn" title="Качество графики">⚙</button>
+      <button class="icon-btn" id="btn-help2" title="Как играть">?</button>
+      <button class="btn small" id="btn-leave">Выйти из комнаты</button>
+    </header>
+    <main class="room-grid">
+      <div class="card">
+        <h2>Комната <span class="code" id="room-code"></span></h2>
+        <button class="btn small" id="btn-copy">Скопировать код</button>
+        <div id="room-players" class="players"></div>
+        <div id="room-wait" class="muted">Ждём второго игрока: отправьте код или позовите друга из списка.</div>
+        <div id="room-friends" class="room-friends"></div>
+        <div class="settings">
+          <label>Время на раунд
+            <select id="set-time"><option value="180">3 минуты</option><option value="300">5 минут</option><option value="480">8 минут</option></select>
+          </label>
+        </div>
+        <div class="row">
+          <button class="btn primary big" id="btn-start">▶ Начать</button>
+          <button class="btn" id="btn-mic">🎤 Голос</button>
+        </div>
+        <div id="room-score" class="muted small"></div>
+      </div>
+      <div class="card chat-card"><h3>Чат</h3><div class="chat" id="chat-lobby"></div></div>
+    </main>
+  </section>
+
+  <!-- ───── Игра (HUD) ───── -->
+  <section id="screen-game" class="screen hidden">
+    <div class="hud-top">
+      <div class="pill" id="hud-role"></div>
+      <div class="timer" id="hud-timer">--:--</div>
+      <div class="hud-right">
+        <button class="icon-btn q-btn" title="Качество графики">⚙</button>
+        <button class="icon-btn" id="btn-help3" title="Как играть">?</button>
+        <button class="icon-btn" id="btn-mic2" title="Голос">🎤</button>
+        <button class="icon-btn" id="btn-leave2" title="Выйти">✕</button>
+      </div>
+    </div>
+    <div class="hud-bottom">
+      <div class="hud-actions" id="hud-actions"></div>
+      <div class="hud-chat" id="hud-chat-wrap">
+        <button class="chat-toggle" id="chat-toggle">💬 <i id="chat-unread"></i></button>
+        <div class="chat-panel hidden" id="chat-panel"><div class="chat" id="chat-game"></div></div>
+      </div>
+    </div>
+    <div id="hint-toast" class="hint"></div>
+  </section>
+
+  <!-- ───── Бумажка разведчика ───── -->
+  <div id="paper-overlay" class="overlay hidden">
+    <div class="paper">
+      <button class="paper-close" id="paper-close">✕</button>
+      <div class="stamp">СЕКРЕТНО</div>
+      <h2>ЗАДАНИЕ РАЗВЕДЧИКУ</h2>
+      <p class="p-note">На бомбе <b>3 провода разных цветов</b>: <span id="paper-colors"></span>.</p>
+      <p class="p-target">Нужно перерезать: <span id="paper-target" class="chip"></span></p>
+      <p class="p-note">Сапёр не видит цветов и не знает, какой провод по счёту. Вы не видите бомбу. Спросите его, что висит на проводах слева направо, и сложите ответы с загадками:</p>
+      <ol id="paper-riddles"></ol>
+      <p class="p-foot">«Левее/правее/слева/справа» — с точки зрения сапёра, лицом к бомбе. Бирки: ● круг, ▲ треугольник, ■ квадрат.</p>
+    </div>
+  </div>
+
+  <!-- ───── Результат ───── -->
+  <div id="result-overlay" class="overlay hidden">
+    <div class="card result-card">
+      <h1 id="res-title"></h1>
+      <p id="res-sub" class="muted"></p>
+      <table id="res-table"></table>
+      <p id="res-stats" class="muted small"></p>
+      <div class="row">
+        <button class="btn primary" id="btn-next">↻ Следующий раунд (роли меняются)</button>
+        <button class="btn" id="btn-tolobby">В комнату</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ───── Как играть ───── -->
+  <div id="help-overlay" class="overlay hidden">
+    <div class="card help-card">
+      <button class="paper-close" id="help-close">✕</button>
+      <h2>Как играть</h2>
+      <p><b>Сапёр</b> стоит у бомбы и видит мир чёрно-белым. Он может вращать бомбу и видит на проводах бирки: круг, треугольник, квадрат.</p>
+      <p><b>Разведчик</b> не видит бомбу, но у него есть бумажка: цвет нужного провода и 5 загадок про положение проводов и бирки.</p>
+      <ol>
+        <li>Сапёр называет, какая бирка висит на каждом проводе слева направо.</li>
+        <li>Разведчик складывает это с загадками и вычисляет, какой по счёту провод нужного цвета.</li>
+        <li>Сапёр касается нужного провода и жмёт «Перерезать». Ошибка или время — взрыв.</li>
+      </ol>
+      <p class="muted small">Общайтесь голосом (кнопка 🎤) или в чате. После раунда роли меняются.</p>
+    </div>
+  </div>
+
+  <!-- ───── Личные сообщения ───── -->
+  <div id="dm-panel" class="dm hidden">
+    <div class="dm-head"><b id="dm-title"></b><button class="icon-btn" id="dm-close">✕</button></div>
+    <div class="chat" id="dm-chat"></div>
+    <form id="dm-form" class="inline-form"><input id="dm-input" maxlength="400" placeholder="Сообщение…" autocomplete="off"><button class="btn" type="submit">➤</button></form>
+  </div>
+
+  <div id="fps"></div>
+  <div id="speech-live" class="hidden"></div>
+  <div id="toasts"></div>
+  <audio id="remote-audio" autoplay></audio>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

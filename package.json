@@ -1,0 +1,13 @@
+{
+  "name": "daltonik-bomb-squad",
+  "version": "1.0.0",
+  "description": "Кооп-игра для двоих на разных устройствах: сапёр-дальтоник и разведчик с бумажкой",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "engines": { "node": ">=20" },
+  "license": "MIT"
+}

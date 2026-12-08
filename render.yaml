@@ -1,0 +1,19 @@
+# Render Blueprint: New → Blueprint → выберите репозиторий. Бесплатный тариф (сервер «засыпает» без активности).
+# Для сохранения аккаунтов между перезапусками: тариф Starter + раскомментируйте disk.
+services:
+  - type: web
+    name: daltonik
+    runtime: node
+    plan: free
+    buildCommand: echo "no build"
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: TRUST_PROXY
+        value: "1"
+      - key: DATA_DIR
+        value: /var/data
+    # disk:
+    #   name: data
+    #   mountPath: /var/data
+    #   sizeGB: 1
