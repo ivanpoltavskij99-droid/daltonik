@@ -11,8 +11,7 @@ services:
     envVars:
       - key: TRUST_PROXY
         value: "1"
-      - key: DATA_DIR
-        value: /var/data
+      
     # disk:
     #   name: data
     #   mountPath: /var/data
