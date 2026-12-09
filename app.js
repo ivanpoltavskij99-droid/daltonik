@@ -18,6 +18,8 @@ const SYM_NAME = { circle: 'круг', triangle: 'треугольник', squar
 // ───────────── 3D (загружаем безопасно: без CDN игра всё равно работает) ─────────────
 let Local = null;
 /*LOCAL_LOADER*/ try { Local = await import('./offline.js'); } catch (e) { console.error('офлайн-режим не загрузился', e); }
+let StoryMod = null;
+/*STORY_LOADER*/ try { StoryMod = await import('./storyui.js'); } catch (e) { console.error('сюжет не загрузился', e); }
 let Scenes = null;
 /*SCENES_LOADER*/ try { Scenes = await import('./scenes.js'); } catch (e) { console.error('3D не загрузилось', e); }
 
@@ -31,7 +33,7 @@ const S = {
   room: null, game: null, result: null, chat: [], unread: 0,
   ws: null, serverOffset: 0, kicked: false, reconnectDelay: 1000,
   stage: null, stageKey: '', sel: -1,
-  dmWith: null, dmCache: {}, dmUnread: {}, mode: 'login', ftab: 'list', joinedFromUrl: false,
+  dmWith: null, invited: {}, dmCache: {}, dmUnread: {}, mode: 'login', ftab: 'list', joinedFromUrl: false,
 };
 
 // ───────────── звук ─────────────
@@ -118,7 +120,9 @@ function onMsg(m) {
       setConn(true);
       S.me = m.me; S.friends = { friends: m.friends, incoming: m.incoming, outgoing: m.outgoing };
       $('#loading').classList.add('hidden');
+      Story?.load(m.story);
       renderMe(); renderFriends(); route();
+      send('ice');
       if (!S.joinedFromUrl) {
         S.joinedFromUrl = true;
         const code = new URLSearchParams(location.search).get('room');
@@ -135,22 +139,32 @@ function onMsg(m) {
       renderFriends(); renderRoom(); break;
     case 'friend.results': renderFindResults(m.list); break;
     case 'notice': toast(m.msg); break;
+    case 'friend.req':
+      sfx.tone(780, 0.1, 'triangle', 0.07); setFtab('req');
+      toast(`${m.from.nick} (ID ${m.from.pid}) хочет добавить вас в друзья`, { ttl: 20000, actions: [{ label: 'Принять', fn: () => send('friend.accept', { id: m.from.id }) }] });
+      break;
+    case 'rooms.list': renderRooms(m); break;
+    case 'invite.sent': S.invited[m.to.id] = Date.now(); toast(`Приглашение отправлено: ${m.to.nick}`); renderRoomInvites(); break;
     case 'error': toast(m.msg, { err: true }); break;
     case 'dm': onDm(m.msg); break;
     case 'dm.history': S.dmCache[m.with] = m.list; if (S.dmWith?.id === m.with) renderDm(); break;
     case 'invite':
       sfx.tone(880, 0.12, 'triangle', 0.08);
-      toast(`${m.from.nick} зовёт вас в игру`, { ttl: 30000, actions: [{ label: 'Принять', fn: () => send('room.join', { code: m.code }) }] });
+      toast(`${m.from.nick} (ID ${m.from.pid}) зовёт вас в игру`, { ttl: 30000, actions: [{ label: 'Принять', fn: () => send('room.join', { code: m.code }) }] });
       break;
-    case 'room': onRoom(m.room); break;
-    case 'room.gone': S.room = null; S.game = null; S.result = null; S.chat = []; S.typing = false; stopVoice(); stopSpeech(); route(); break;
-    case 'room.partner_left': toast(`${m.nick} покинул(а) комнату`); voiceReset(); break;
+    case 'room': onRoom(m.room); Story?.onRoom(m.room); break;
+    case 'room.gone': S.room = null; S.game = null; S.result = null; S.chat = []; S.typing = false; stopVoice(); stopSpeech(); document.body.classList.remove('mute-role'); route(); break;
+    case 'room.partner_left': toast(`${m.nick} покинул(а) комнату`); break;
     case 'typing': S.typing = !!m.on; renderChat(); break;
     case 'chat.history': S.chat = m.list || []; renderChat(); break;
     case 'chat': addChat(m.msg); break;
     case 'game.start': onGameStart(m); break;
     case 'game.result': onResult(m); break;
-    case 'rtc': onRtc(m.data); break;
+    case 'rtc': onRtc(m); break;
+    case 'ice': if (Array.isArray(m.servers) && m.servers.length) voice.ice = m.servers; break;
+    case 'rooms.all': renderAllRooms(m); break;
+    case 'gesture': if (S.game) { S.game.gesture = m.pos; S.stage?.setGesture?.(m.pos); renderGestureInfo(); } break;
+    case 'look': S.stage?.setRemoteLook?.(m.id, m.yaw, m.pitch); break;
     default: break;
   }
 }
@@ -168,12 +182,18 @@ function ensureStage(kind, key = '') {
   S.stageKey = want;
   S.sel = -1;
   const host = $('#stage');
-  host.classList.toggle('gray', kind === 'defuser');
+  host.classList.toggle('gray', kind === 'defuser' || (kind === 'police' && S.game?.role === 'defuser'));
   if (!Scenes) return;
   try {
     if (kind === 'menu') S.stage = new Scenes.MenuStage(host);
     else if (kind === 'defuser') { S.stage = new Scenes.DefuserStage(host, S.game.wires); S.stage.onSelect = onWireSelect; }
     else if (kind === 'intel') { S.stage = new Scenes.IntelStage(host); S.stage.onPaper = openPaper; }
+    else if (kind === 'police') {
+      const g = S.game;
+      S.stage = new Scenes.PoliceStage(host, { role: g.role, team: g.team, me: g.me, wires: g.wires });
+      S.stage.onSelect = onWireSelect;
+      S.stage.setGesture(g.gesture ?? -1);
+    }
   } catch (e) {
     console.error(e);
     S.stage = null;
@@ -184,15 +204,17 @@ function ensureStage(kind, key = '') {
 function route() {
   $('#loading').classList.add('hidden');
   if (!S.me) { show('auth'); ensureStage('menu'); return; }
+  if (S.storyScreen) { show(S.storyScreen); return; }
   const r = S.room;
   if (!r) { show('menu'); ensureStage('menu'); closeOverlays(); return; }
   const inGame = (r.phase === 'playing' || r.phase === 'result') && S.game && S.game.round === r.round;
   if (inGame) {
     show('game');
-    ensureStage(S.game.role, String(S.game.round));
+    ensureStage(S.game.mode === 3 ? 'police' : S.game.role, `${S.game.round}:${S.game.role}`);
     return;
   }
-  show('room'); ensureStage('menu'); renderRoom();
+  document.body.classList.remove('mute-role');
+  show('room'); ensureStage('menu'); renderRoom(); pollAllRooms();
   if (r.phase === 'lobby') closeOverlays();
 }
 
@@ -288,7 +310,9 @@ $('#btn-upgrade').addEventListener('click', async () => {
 });
 
 function logoutLocal() {
+  clearInterval(roomsTimer);
   if (S.local) { S.local.destroy(); S.local = null; document.body.classList.remove('offline'); S.typing = false; stopSpeech(); }
+  Story?.reset();
   S.token = null; localStorage.removeItem('token');
   S.me = null; S.room = null; S.game = null; S.result = null; S.chat = [];
   try { S.ws?.close(); } catch { /* ok */ }
@@ -303,59 +327,90 @@ $('#btn-nick').addEventListener('click', async () => {
 
 function renderMe() {
   $('#me-nick').textContent = S.me.nick + (S.me.guest ? ' (гость)' : '');
+  const pid = S.me.pid || '—';
+  $('#my-pid').textContent = pid; $('#my-pid-big').textContent = pid;
+  $('#pid-kind').textContent = S.me.guest ? '(временный)' : '(постоянный)';
+  $('#pid-note').textContent = S.me.guest
+    ? 'Вы гость: ID меняется при каждом новом входе. Нажмите «💾 Сохранить аккаунт», чтобы получить постоянный ID.'
+    : 'Отправьте этот ID другу — он добавит вас в друзья.';
   $('#btn-upgrade').classList.toggle('hidden', !S.me.guest);
   $('#me-stats').textContent = `${S.me.stats.wins} побед из ${S.me.stats.games} игр`;
 }
 
 // ───────────── друзья ─────────────
+const statusOf = (f) => (!f.online ? 'не в сети' : f.playing ? 'в игре' : f.inRoom ? 'в лобби' : 'в сети');
 function renderFriends() {
   const { friends, incoming, outgoing } = S.friends;
   const online = friends.filter((f) => f.online).length;
-  $('#cnt-friends').textContent = online ? String(online) : '';
+  $('#cnt-friends').textContent = friends.length ? `${online}/${friends.length}` : '';
   $('#cnt-req').textContent = incoming.length ? String(incoming.length) : '';
 
   const list = $('#ft-list'); list.replaceChildren();
-  if (!friends.length) list.append(h('div', { class: 'empty' }, 'Пока никого. Найдите друга по нику на вкладке «Поиск».'));
+  if (!friends.length) list.append(h('div', { class: 'empty' }, 'Пока никого. Введите ID друга выше и нажмите «Добавить».'));
   for (const f of friends) {
     const un = S.dmUnread[f.id] || 0;
-    list.append(h('div', { class: 'frow' },
-      h('span', { class: `dot${f.online ? ' on' : ''}` }),
-      h('span', { class: 'nm' }, f.nick, h('div', { class: 'st' }, f.online ? (f.inRoom ? 'в комнате' : 'в сети') : 'не в сети')),
+    const canInvite = f.online && !f.inRoom;
+    list.append(h('div', { class: `frow${f.online ? '' : ' off'}` },
+      h('span', { class: `dot${f.online ? (f.playing ? ' busy' : ' on') : ''}` }),
+      h('span', { class: 'nm' }, f.nick, h('div', { class: 'st' }, `${statusOf(f)} · ID ${f.pid}`)),
       h('button', { class: 'icon-btn', title: 'Написать', onclick: () => openDm(f) }, '💬', un ? h('span', { class: 'badge' }, un) : null),
-      h('button', { class: 'icon-btn', title: 'Пригласить в игру', disabled: !f.online || f.inRoom ? 'disabled' : false, onclick: () => send('room.invite', { friendId: f.id }) }, '🎮'),
+      h('button', { class: 'icon-btn go', title: canInvite ? 'Пригласить в игру' : 'Сейчас недоступен', disabled: canInvite ? false : 'disabled', onclick: () => inviteFriend(f) }, '🎮'),
       h('button', { class: 'icon-btn', title: 'Удалить из друзей', onclick: () => { if (confirm(`Удалить ${f.nick} из друзей?`)) send('friend.remove', { id: f.id }); } }, '✕'),
     ));
   }
   const req = $('#ft-req'); req.replaceChildren();
   if (!incoming.length && !outgoing.length) req.append(h('div', { class: 'empty' }, 'Заявок нет.'));
   for (const f of incoming) {
-    req.append(h('div', { class: 'frow' }, h('span', { class: 'nm' }, f.nick, h('div', { class: 'st' }, 'хочет дружить')),
+    req.append(h('div', { class: 'frow' }, h('span', { class: 'nm' }, f.nick, h('div', { class: 'st' }, `хочет дружить · ID ${f.pid}`)),
       h('button', { class: 'btn small primary', onclick: () => send('friend.accept', { id: f.id }) }, 'Принять'),
       h('button', { class: 'btn small', onclick: () => send('friend.decline', { id: f.id }) }, 'Отклонить')));
   }
   for (const f of outgoing) {
-    req.append(h('div', { class: 'frow' }, h('span', { class: 'nm' }, f.nick, h('div', { class: 'st' }, 'заявка отправлена')),
+    req.append(h('div', { class: 'frow' }, h('span', { class: 'nm' }, f.nick, h('div', { class: 'st' }, `ждём ответа · ID ${f.pid}`)),
       h('button', { class: 'btn small', onclick: () => send('friend.cancel', { id: f.id }) }, 'Отменить')));
   }
+  if (S.ftab === 'req' && !incoming.length && !outgoing.length) setFtab('list');
+  renderRoomInvites();
+}
+function inviteFriend(f) {
+  send('room.invite', { friendId: f.id });
+  S.invited[f.id] = Date.now();
+  renderRoomInvites();
 }
 function setFtab(t) {
   S.ftab = t;
   $$('#friend-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.ft === t));
-  for (const id of ['list', 'req', 'find']) $(`#ft-${id}`).classList.toggle('hidden', id !== t);
+  for (const id of ['list', 'req']) $(`#ft-${id}`).classList.toggle('hidden', id !== t);
 }
 $$('#friend-tabs button').forEach((b) => b.addEventListener('click', () => setFtab(b.dataset.ft)));
-$('#find-form').addEventListener('submit', (e) => { e.preventDefault(); send('friend.search', { q: $('#find-q').value }); });
+
+// Одно поле: ID (7 цифр или G + 6 цифр) → заявка сразу; иначе — поиск по нику
+const PID_RE = /^[Gg]?\d{5,7}$/;
+$('#find-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const q = $('#find-q').value.trim().replace(/[\s-]/g, '');
+  if (!q) return;
+  if (PID_RE.test(q)) { send('friend.addid', { pid: q }); $('#find-q').value = ''; $('#find-results').replaceChildren(); }
+  else send('friend.search', { q });
+});
 function renderFindResults(list) {
   const box = $('#find-results'); box.replaceChildren();
-  if (!list.length) { box.append(h('div', { class: 'empty' }, 'Ничего не найдено (введите минимум 2 буквы ника).')); return; }
+  if (!list.length) { box.append(h('div', { class: 'empty' }, 'Никого не нашли. Лучше добавлять по ID — он точный.')); return; }
   for (const u of list) {
     let action;
     if (u.rel === 'friend') action = h('span', { class: 'muted small' }, 'уже друг');
     else if (u.rel === 'outgoing') action = h('span', { class: 'muted small' }, 'заявка отправлена');
     else action = h('button', { class: 'btn small primary', onclick: (ev) => { send('friend.add', { id: u.id }); ev.target.disabled = true; ev.target.textContent = 'Отправлено'; } }, u.rel === 'incoming' ? 'Принять' : 'Добавить');
-    box.append(h('div', { class: 'frow' }, h('span', { class: 'nm' }, u.nick), action));
+    box.append(h('div', { class: 'frow' }, h('span', { class: 'nm' }, u.nick, h('div', { class: 'st' }, `ID ${u.pid}`)), action));
   }
 }
+
+// «Мой ID»
+async function copyText(text, okMsg) {
+  try { await navigator.clipboard.writeText(text); toast(okMsg); } catch { prompt('Скопируйте:', text); }
+}
+$('#btn-myid').addEventListener('click', () => S.me && copyText(S.me.pid, 'ID скопирован — отправьте его другу'));
+$('#btn-copyid').addEventListener('click', () => S.me && copyText(S.me.pid, 'ID скопирован — отправьте его другу'));
 
 // ───────────── личные сообщения ─────────────
 function openDm(f) {
@@ -393,16 +448,71 @@ function onDm(msg) {
 
 // ───────────── комната ─────────────
 $('#btn-bot').addEventListener('click', () => send('room.bot'));
+$('#btn-bot3').addEventListener('click', () => send('room.bot3'));
+
+// ───────────── вкладка «Комнаты» ─────────────
+let roomsTimer = null;
+function setMenuTab(t) {
+  S.menuTab = t;
+  $$('#menu-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.mt === t));
+  $('#mt-play').classList.toggle('hidden', t !== 'play');
+  $('#mt-rooms').classList.toggle('hidden', t !== 'rooms');
+  clearInterval(roomsTimer);
+  if (t === 'rooms') { loadRooms(); roomsTimer = setInterval(() => { if (!document.hidden && !$('#screen-menu').classList.contains('hidden') && document.activeElement !== $('#rooms-q')) loadRooms(); }, 4000); }
+}
+function loadRooms() { send('rooms.list', { q: $('#rooms-q').value.trim() }); }
+$$('#menu-tabs button').forEach((b) => b.addEventListener('click', () => setMenuTab(b.dataset.mt)));
+$('#rooms-search').addEventListener('submit', (e) => { e.preventDefault(); loadRooms(); });
+$('#rooms-refresh').addEventListener('click', loadRooms);
+$$('#rc-vis button').forEach((b) => b.addEventListener('click', () => {
+  $$('#rc-vis button').forEach((x) => x.classList.toggle('active', x === b));
+  $('#rc-hint').textContent = b.dataset.v === '1' ? 'Открытую комнату видят все во вкладке. Закрытая находится только по её ID.' : 'Закрытая комната не показывается в списке: войти можно только по её ID.';
+}));
+$$('#rc-mode button').forEach((b) => b.addEventListener('click', () => $$('#rc-mode button').forEach((x) => x.classList.toggle('active', x === b))));
+$('#room-create-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const name = $('#rc-name').value.trim();
+  if (name && name.length < 3) { toast('Название комнаты — от 3 до 24 символов.', { err: true }); return; }
+  send('room.create', { name, public: $('#rc-vis button.active').dataset.v === '1', mode: Number($('#rc-mode button.active').dataset.m) });
+  $('#rc-name').value = '';
+});
+const fmtMin = (sec) => `${Math.round(sec / 60)} мин`;
+function renderRooms(m) {
+  const box = $('#rooms-list'); box.replaceChildren();
+  if ($('#rooms-q').value.trim() !== String(m.q).trim()) return; // устаревший ответ на прошлый запрос
+  if (!m.list.length) {
+    box.append(h('div', { class: 'empty' }, m.q ? 'Ничего не найдено. Проверьте название или ID.' : 'Открытых комнат пока нет. Создайте свою ниже!'));
+    return;
+  }
+  for (const r of m.list) {
+    const status = r.joinable ? `ждёт игрока · ${fmtMin(r.time)}` : r.phase === 'playing' ? 'идёт игра' : 'комната заполнена';
+    box.append(h('div', { class: `room-row${r.joinable ? '' : ' off'}` },
+      h('div', { class: 'rr-main' },
+        h('div', { class: 'rr-name' }, r.public ? '' : '🔒 ', r.name),
+        h('div', { class: 'st' }, `${r.max === 3 ? '🚓 трое' : '👥 двое'} · ${r.players}/${r.max || 2} · хозяин ${r.host.nick} · ID ${r.host.pid} · ${status}`),
+        h('div', { class: 'st' }, 'ID комнаты ', h('span', { class: 'code mini' }, r.code))),
+      h('button', { class: `btn small${r.joinable ? ' primary' : ''}`, disabled: r.joinable ? false : 'disabled', onclick: () => send('room.join', { code: r.code }) }, 'Войти')));
+  }
+}
 $('#btn-join').addEventListener('click', () => { const c = $('#join-code').value.trim(); if (c) send('room.join', { code: c }); });
 $('#join-code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-join').click(); });
 $('#btn-leave').addEventListener('click', () => { stopSpeech(); send('room.leave'); });
-$('#btn-leave2').addEventListener('click', () => { if (confirm('Выйти из игры? Раунд будет прерван для обоих.')) send('room.leave'); });
-$('#btn-copy').textContent = 'Скопировать ссылку-приглашение';
+$('#btn-leave2').addEventListener('click', () => { if (confirm('Выйти из игры? Раунд будет прерван для всех.')) send('room.leave'); });
 $('#btn-copy').addEventListener('click', async () => {
   const link = `${SERVER}/?room=${S.room.code}`;
   try { await navigator.clipboard.writeText(link); toast('Ссылка скопирована — отправьте её другу'); } catch { prompt('Скопируйте ссылку:', link); }
 });
-$('#set-time').addEventListener('change', (e) => send('room.settings', { time: Number(e.target.value) }));
+$('#btn-copycode').addEventListener('click', () => S.room && copyText(S.room.code, 'Код комнаты скопирован'));
+$$('#time-seg button').forEach((b) => b.addEventListener('click', () => send('room.settings', { time: Number(b.dataset.t) })));
+$$('#mode-seg button').forEach((b) => b.addEventListener('click', () => send('room.settings', { mode: Number(b.dataset.m) })));
+$$('#vis-seg button').forEach((b) => b.addEventListener('click', () => send('room.settings', { public: b.dataset.v === '1' })));
+$('#invite-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const v = $('#invite-id').value.trim().replace(/[\s-]/g, '');
+  if (!v) return;
+  if (!PID_RE.test(v)) { toast('Введите ID целиком: 7 цифр (у гостя G и 6 цифр).', { err: true }); return; }
+  send('room.invite', { pid: v }); $('#invite-id').value = '';
+});
 $('#btn-start').addEventListener('click', () => send(S.room?.phase === 'result' ? 'room.next' : 'room.start'));
 
 function onRoom(room) {
@@ -410,35 +520,81 @@ function onRoom(room) {
   S.room = room;
   S.serverOffset = room.serverNow - Date.now();
   if (room.phase === 'lobby') { S.game = null; S.result = null; }
-  if (prev && prev.players.length === 2 && room.players.length < 2) voiceReset();
-  if (!prev || prev.code !== room.code) { S.chat = []; S.unread = 0; renderChat(); }
+    if (!prev || prev.code !== room.code) { S.chat = []; S.unread = 0; renderChat(); }
   route();
   renderRoom();
-  if (voice.ready) maybeStartCall();
+  voiceSync();
 }
+
+const maxP = (r) => r.mode || 2;
+function renderRoomInvites() {
+  const r = S.room;
+  if (!r || !S.me) return;
+  const rf = $('#room-friends'); rf.replaceChildren();
+  const waiting = r.players.length < maxP(r) && !r.bot;
+  $('#invite-card').classList.toggle('hidden', !waiting);
+  if (!waiting) return;
+  const fr = S.friends.friends.slice().sort((a, b) => Number(b.online) - Number(a.online));
+  if (!fr.length) rf.append(h('div', { class: 'empty' }, 'Друзей пока нет. Добавьте друга по ID в главном меню или позовите по ID ниже.'));
+  for (const f of fr) {
+    const can = f.online && !f.inRoom;
+    const sent = S.invited[f.id] && Date.now() - S.invited[f.id] < 30000;
+    rf.append(h('div', { class: `frow${f.online ? '' : ' off'}` },
+      h('span', { class: `dot${f.online ? (f.playing ? ' busy' : ' on') : ''}` }),
+      h('span', { class: 'nm' }, f.nick, h('div', { class: 'st' }, statusOf(f))),
+      h('button', { class: `btn small${can && !sent ? ' primary' : ''}`, disabled: can && !sent ? false : 'disabled', onclick: () => inviteFriend(f) }, !f.online ? 'не в сети' : f.inRoom ? 'занят' : sent ? 'отправлено ✓' : 'Пригласить')));
+  }
+}
+setInterval(() => { if (S.room && S.room.players.length < maxP(S.room)) renderRoomInvites(); }, 5000);
 
 function renderRoom() {
   const r = S.room;
   if (!r || !S.me) return;
   $('#room-code').textContent = r.code;
-  $('#btn-mic').textContent = r.bot ? '🎤 Говорить с Лисой' : '🎤 Голос';
-  $('#btn-copy').classList.toggle('hidden', !!r.bot);
-  const box = $('#room-players'); box.replaceChildren();
-  for (const p of r.players) {
-    box.append(h('div', { class: 'player' }, h('span', { class: `dot${p.online ? ' on' : ''}` }),
-      h('b', {}, p.nick + (p.id === S.me.id ? ' (вы)' : '')), h('span', { class: 'muted small' }, p.id === r.host ? 'хозяин' : '')));
-  }
-  $('#room-wait').classList.toggle('hidden', r.players.length >= 2);
-  const rf = $('#room-friends'); rf.replaceChildren();
-  if (r.players.length < 2) {
-    for (const f of S.friends.friends.filter((x) => x.online && !x.inRoom)) rf.append(h('button', { class: 'btn small', onclick: () => send('room.invite', { friendId: f.id }) }, `Позвать: ${f.nick}`));
-  }
+  $('#room-name').textContent = r.bot ? (maxP(r) === 3 ? 'Игра с ботами Лисой и Рексом' : 'Игра с ботом Лисой') : (r.name || 'Комната');
+  $('#btn-mic').textContent = r.bot ? '🎤 Говорить с Лисой' : voice.on ? '🎤 Микрофон включён' : '🎤 Включить микрофон';
+  $('#btn-copy').classList.toggle('hidden', !!r.bot); $('#btn-copycode').classList.toggle('hidden', !!r.bot);
   const isHost = r.host === S.me.id;
-  const sel = $('#set-time'); sel.value = String(r.settings.time); sel.disabled = !isHost;
+  const box = $('#room-players'); box.replaceChildren();
+  const max = maxP(r);
+  box.classList.toggle('m3', max === 3);
+  const slot = (p) => h('div', { class: `slot${p ? '' : ' empty-slot'}`, 'data-id': p?.id || false },
+    p ? h('span', { class: `dot${p.online ? ' on' : ''}` }) : h('span', { class: 'dot' }),
+    h('div', { class: 'who' },
+      h('b', {}, p ? `${p.nick}${p.id === S.me.id ? ' (вы)' : ''}` : 'Ждём игрока…'),
+      h('div', { class: 'st' }, p ? [p.id === r.host ? '👑 хозяин' : 'гость комнаты', p.bot ? ' · ИИ' : '', p.online ? '' : ' · не в сети'].join('') : 'отправьте код, ссылку или ID')));
+  for (let i = 0; i < max; i++) box.append(slot(r.players[i]));
+  $('#room-wait').classList.toggle('hidden', r.players.length >= max);
+  $('#room-wait').textContent = max === 3 ? 'Нужны трое: глухой, немой и дальтоник. Друзья заходят по ссылке или коду.' : 'Ждём второго игрока. Он может зайти по ссылке или коду комнаты.';
+  for (const id of ['mode-label', 'mode-seg']) $(`#${id}`).classList.toggle('hidden', !!r.bot || !!S.local);
+  $$('#mode-seg button').forEach((b) => { b.classList.toggle('active', Number(b.dataset.m) === max); b.disabled = !isHost || r.phase !== 'lobby'; });
+  renderRoomInvites();
+  $$('#time-seg button').forEach((b) => { b.classList.toggle('active', Number(b.dataset.t) === r.settings.time); b.disabled = !isHost || r.phase !== 'lobby'; });
+  for (const id of ['vis-label', 'vis-seg']) $(`#${id}`).classList.toggle('hidden', !!r.bot);
+  $$('#vis-seg button').forEach((b) => { b.classList.toggle('active', (b.dataset.v === '1') === !!r.public); b.disabled = !isHost || r.phase !== 'lobby'; });
   const start = $('#btn-start');
-  if (r.phase === 'result') { start.textContent = '↻ Следующий раунд'; start.disabled = r.players.length < 2; }
-  else { start.textContent = isHost ? '▶ Начать' : 'Ждём, пока хозяин начнёт…'; start.disabled = !isHost || r.players.length < 2; }
-  $('#room-score').textContent = r.round ? `Раундов сыграно: ${r.round} · обезврежено: ${r.stats.defused} · взрывов: ${r.stats.exploded}` : '';
+  if (r.phase === 'result') { start.textContent = '↻ Следующий раунд'; start.disabled = r.players.length < max; }
+  else if (r.players.length < max) { start.textContent = max === 3 ? `Ждём игроков… ${r.players.length}/3` : 'Ждём второго игрока…'; start.disabled = true; }
+  else { start.textContent = isHost ? '▶ Начать операцию' : 'Хозяин начнёт операцию…'; start.disabled = !isHost; }
+  $('#room-score').textContent = r.round ? `Раундов: ${r.round} · обезврежено: ${r.stats.defused} · взрывов: ${r.stats.exploded}` : 'Роли в каждом раунде меняются.';
+}
+
+// ───────────── окно «Все комнаты» рядом с лобби ─────────────
+function pollAllRooms() { if (!S.local && S.me && !$('#screen-room').classList.contains('hidden')) send('rooms.all'); }
+setInterval(() => { if (!document.hidden) pollAllRooms(); }, 4000);
+$('#ar-refresh').addEventListener('click', pollAllRooms);
+function renderAllRooms(m) {
+  const box = $('#ar-list'); box.replaceChildren();
+  $('#ar-count').textContent = String(m.total ?? m.list.length);
+  if (!m.list.length) { box.append(h('div', { class: 'empty' }, 'Пока нет ни одной комнаты.')); return; }
+  for (const r of m.list) {
+    const st = r.mine ? 'вы здесь' : r.phase === 'playing' ? 'идёт игра' : r.joinable ? 'ждёт игроков' : r.players >= r.max ? 'заполнена' : 'закрытая';
+    box.append(h('div', { class: `room-row${r.joinable ? '' : ' off'}` },
+      h('div', { class: 'rr-main' },
+        h('div', { class: 'rr-name' }, r.public ? '' : '🔒 ', r.name),
+        h('div', { class: 'st' }, `${r.max === 3 ? '🚓' : '👥'} ${r.players}/${r.max} · ${st} · ${r.host.nick}`)),
+      r.joinable ? h('button', { class: 'btn small primary', onclick: () => send('room.join', { code: r.code }) }, 'Войти') : null));
+  }
 }
 
 // ───────────── чат комнаты ─────────────
@@ -457,7 +613,7 @@ function chatLine(m) {
 }
 function renderChat() {
   for (const id of ['chat-lobby', 'chat-game']) {
-    const box = $(`#${id}`); box.replaceChildren(...S.chat.map(chatLine), ...(S.typing && S.room?.bot ? [h('div', { class: 'msg sys' }, 'Лиса печатает…')] : [])); box.scrollTop = box.scrollHeight;
+    const box = $(`#${id}`); box.replaceChildren(...S.chat.map(chatLine), ...(S.typing && S.room?.bot ? [h('div', { class: 'msg sys' }, maxP(S.room) === 3 ? 'Боты печатают…' : 'Лиса печатает…')] : [])); box.scrollTop = box.scrollHeight;
   }
 }
 function addChat(msg) {
@@ -481,6 +637,9 @@ const fmt = (sec) => `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(
 function onGameStart(m) {
   S.game = m; S.result = null; S.sel = -1;
   S.serverOffset = m.now - Date.now();
+  document.body.classList.toggle('mute-role', m.mode === 3 && m.role === 'mute');
+  if (m.mode === 3 && m.role === 'mute') micOff();
+  applyHear();
   closeOverlays();
   $('#vignette').className = '';
   route();
@@ -492,6 +651,7 @@ function buildHud() {
   const acts = $('#hud-actions'); acts.replaceChildren();
   $('#chat-panel').classList.add('hidden');
   const hint = $('#hint-toast'); hint.classList.remove('fade');
+  if (g.mode === 3) { buildHud3(g, acts, hint); return; }
   if (g.role === 'defuser') {
     $('#hud-role').textContent = '✂ РОЛЬ: САПЁР · видишь всё чёрно-белым';
     acts.append(h('div', { class: 'pill', id: 'wire-info' }, 'Бирки слева направо: ', g.wires.map((w) => `${w.pos + 1}) ${GLYPH[w.symbol]} ${SYM_NAME[w.symbol]}`).join('  ·  ')));
@@ -508,6 +668,41 @@ function buildHud() {
   updateMicButtons();
 }
 
+function renderGestureInfo() {
+  const el = $('#gesture-info'); if (!el) return;
+  const p = S.game?.gesture ?? -1;
+  el.textContent = p >= 0 ? `Немой показывает: ${'☝✌🤟'[p]} — это провод №${p + 1} слева` : 'Немой пока ничего не показывает';
+  $$('.gbtn').forEach((b) => b.classList.toggle('active', Number(b.dataset.p) === p));
+}
+function buildHud3(g, acts, hint) {
+  const names = { defuser: 'ДАЛЬТОНИК', intel: 'ГЛУХОЙ', mute: 'НЕМОЙ' };
+  const others = g.team.filter((p) => p.id !== g.me).map((p) => `${p.nick} — ${names[p.role].toLowerCase()}`).join(' · ');
+  if (g.role === 'defuser') {
+    $('#hud-role').textContent = '✂ ДАЛЬТОНИК · всё чёрно-белое, слышишь и говоришь';
+    acts.append(h('div', { class: 'pill', id: 'wire-info' }, 'Бирки слева направо: ', g.wires.map((w) => `${w.pos + 1}) ${GLYPH[w.symbol]} ${SYM_NAME[w.symbol]}`).join('  ·  ')));
+    acts.append(h('div', { class: 'pill', id: 'gesture-info' }, ''));
+    acts.append(h('button', { class: 'btn danger big hidden', id: 'btn-cut', onclick: doCut }, '✂ Перерезать'));
+    if (!S.stage) for (const w of g.wires) acts.append(h('button', { class: 'btn', onclick: () => onWireSelect(w.pos) }, `Провод ${w.pos + 1}`));
+    hint.textContent = `Только ты видишь бомбу. Назови бирки вслух — немой услышит. Он покажет пальцами нужный провод. ${others}`;
+  } else if (g.role === 'intel') {
+    $('#hud-role').textContent = '📄 ГЛУХОЙ · ничего не слышишь и не читаешь чат';
+    acts.append(h('button', { class: 'btn primary big', onclick: openPaper }, '📄 Открыть бумажку'));
+    hint.textContent = `У тебя записка. Ты говоришь в микрофон — немой и дальтоник слышат тебя, но ты их нет. Расскажи всё немому. ${others}`;
+    setTimeout(openPaper, 700);
+  } else {
+    $('#hud-role').textContent = '🤐 НЕМОЙ · слышишь всех, но молчишь и не пишешь';
+    acts.append(h('div', { class: 'pill', id: 'gesture-info' }, ''));
+    for (const [p, label] of [[0, '☝ 1'], [1, '✌ 2'], [2, '🤟 3'], [-1, '✋ опустить']]) {
+      acts.append(h('button', { class: 'btn gbtn', 'data-p': p, onclick: () => { S.game.gesture = p; S.stage?.setGesture?.(p); send('gesture', { pos: p }); renderGestureInfo(); } }, label));
+    }
+    hint.textContent = `Слушай глухого (у него записка) и дальтоника (видит бомбу и бирки). Реши, какой провод резать, и покажи его пальцами. ${others}`;
+  }
+  renderGestureInfo();
+  if (g.role === 'mute') $('#gesture-info').textContent = 'Покажи номер провода слева направо';
+  setTimeout(() => hint.classList.add('fade'), 14000);
+  updateMicButtons();
+}
+
 function onWireSelect(i) {
   S.sel = i;
   const b = $('#btn-cut');
@@ -517,9 +712,21 @@ function onWireSelect(i) {
 }
 function doCut() {
   if (S.sel < 0 || S.result) return;
-  sfx.snip();
-  send('game.cut', { index: S.sel });
+  const idx = S.sel;
   $('#btn-cut').disabled = true;
+  // В сюжете без щипцов провод перекусывается долго, и таймер всё это время идёт.
+  const delay = Story?.pendingBomb() ? Story.cutDelay() : 0;
+  if (delay > 1) {
+    const bar = h('div', { class: 'cutbar' }, h('i', {}));
+    $('#hud-actions').append(bar);
+    toast('Перекусываем провод… Купите щипцы в магазине сюжета — будет быстрее.', { ttl: delay * 1000 });
+    bar.firstChild.style.transition = `width ${delay}s linear`;
+    requestAnimationFrame(() => { bar.firstChild.style.width = '100%'; });
+    setTimeout(() => { bar.remove(); if (!S.result) { sfx.snip(); send('game.cut', { index: idx }); } }, delay * 1000);
+    return;
+  }
+  sfx.snip();
+  send('game.cut', { index: idx });
 }
 
 function openPaper() {
@@ -555,10 +762,12 @@ setInterval(() => {
 function onResult(m) {
   if (!S.game) return;
   S.result = m;
+  document.body.classList.remove('mute-role');
+  applyHear();
   $('#paper-overlay').classList.add('hidden');
   $('#btn-cut')?.classList.add('hidden');
   if (S.me) { S.me = m.me; renderMe(); }
-  if (S.game.role === 'defuser') S.stage?.playResult?.(m.outcome, m.cutIndex);
+  if (S.game.role === 'defuser' || S.game.mode === 3) S.stage?.playResult?.(m.outcome, m.cutIndex);
   else S.stage?.playResult?.(m.outcome);
   if (m.outcome === 'defused') sfx.win();
   else { sfx.boom(); const v = $('#vignette'); v.className = ''; void v.offsetWidth; v.className = 'boom'; }
@@ -579,8 +788,9 @@ function showResult(m) {
   }
   $('#res-stats').textContent = `Команда: обезврежено ${m.stats.defused} · взрывов ${m.stats.exploded}`;
   $('#result-overlay').classList.remove('hidden');
+  Story?.decorateResult(m);
 }
-$('#btn-next').addEventListener('click', () => send('room.next'));
+$('#btn-next').addEventListener('click', () => { if (Story?.afterDefuse()) return; send('room.next'); });
 $('#btn-tolobby').addEventListener('click', () => send('room.lobby'));
 
 // ───────────── звук/кнопки ─────────────
@@ -588,59 +798,147 @@ function syncMute() { $('#btn-mute').textContent = sfx.muted ? '🔇' : '🔊'; 
 $('#btn-mute').addEventListener('click', () => { sfx.muted = !sfx.muted; localStorage.setItem('muted', sfx.muted ? '1' : '0'); syncMute(); });
 syncMute();
 
-// ───────────── голос (WebRTC, сигналинг через наш сервер) ─────────────
-const voice = { stream: null, pc: null, ready: false, partnerReady: false, pending: [] };
+// ───────────── голос (WebRTC, сетка «каждый с каждым», сигналинг через наш сервер) ─────────────
+// Слышать друзей можно БЕЗ своего микрофона: связь поднимается сама, как только игроки в одной комнате.
+// Микрофон — отдельный переключатель: звук подменяется на лету (replaceTrack) без нового соединения.
+const voice = { stream: null, track: null, on: false, peers: new Map(), early: new Map(), hiAt: new Map(), ice: [{ urls: 'stun:stun.l.google.com:19302' }], meters: new Map(), ctx: null };
 const isHost = () => !!S.room && S.room.host === S.me?.id;
+const liveRole = () => (S.room?.mode === 3 && S.room.phase === 'playing' && S.game?.mode === 3 && !S.result ? S.game.role : null);
+const canTalk = () => liveRole() !== 'mute';
+const canHear = () => liveRole() !== 'intel';
 
-function updateMicButtons() { for (const id of ['btn-mic', 'btn-mic2']) $(`#${id}`).classList.toggle('on', voice.ready || speech.on); }
-function closePc() { try { voice.pc?.close(); } catch { /* ok */ } voice.pc = null; voice.pending = []; }
-function voiceReset() { closePc(); voice.partnerReady = false; }
-function stopVoice() {
-  if (voice.ready) send('rtc', { data: { kind: 'bye' } });
-  voice.stream?.getTracks().forEach((t) => t.stop());
-  voice.stream = null; voice.ready = false; voiceReset(); updateMicButtons();
+function updateMicButtons() {
+  for (const id of ['btn-mic', 'btn-mic2']) { $(`#${id}`).classList.toggle('on', voice.on || speech.on); $(`#${id}`).classList.toggle('off', !canTalk()); }
+  if (S.room && !S.room.bot) $('#btn-mic').textContent = voice.on ? '🎤 Микрофон включён' : '🎤 Включить микрофон';
 }
-async function toggleMic() {
-  sfx.init();
-  if (voice.ready) { stopVoice(); toast('Микрофон выключен'); return; }
-  try { voice.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
-  catch { toast('Нет доступа к микрофону. Нужны разрешение и защищённое соединение (HTTPS).', { err: true }); return; }
-  voice.ready = true; updateMicButtons();
-  send('rtc', { data: { kind: 'ready' } });
-  toast(S.room?.players.length === 2 ? 'Микрофон включён. Голос заработает, когда партнёр тоже включит 🎤.' : 'Микрофон включён. Подключится, когда придёт партнёр.');
-  maybeStartCall();
+function applyHear() { for (const p of voice.peers.values()) p.audio.muted = !canHear(); updateMicButtons(); }
+
+function ensureCtx() {
+  if (!voice.ctx) { try { voice.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch { /* нет звука */ } }
+  voice.ctx?.resume?.();
+  return voice.ctx;
 }
-async function makePc() {
-  closePc();
-  const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
-  voice.pc = pc;
-  voice.stream.getTracks().forEach((t) => pc.addTrack(t, voice.stream));
-  pc.onicecandidate = (e) => { if (e.candidate) send('rtc', { data: { kind: 'ice', candidate: e.candidate } }); };
-  pc.ontrack = (e) => { const a = $('#remote-audio'); a.srcObject = e.streams[0]; a.play?.().catch(() => {}); toast('🎤 Голосовая связь установлена'); };
-  return pc;
-}
-async function maybeStartCall() {
-  if (voice.pc || !voice.ready || !voice.partnerReady || !isHost() || S.room?.players.length < 2) return;
-  const pc = await makePc();
-  await pc.setLocalDescription(await pc.createOffer());
-  send('rtc', { data: { kind: 'offer', sdp: pc.localDescription } });
-}
-async function flushIce() { for (const c of voice.pending) { try { await voice.pc.addIceCandidate(c); } catch { /* ok */ } } voice.pending = []; }
-async function onRtc(d) {
+function meter(key, stream) {
+  const ctx = ensureCtx(); if (!ctx || voice.meters.has(key)) return;
   try {
-    if (d.kind === 'ready') { voice.partnerReady = true; if (voice.ready) { if (isHost()) { closePc(); await maybeStartCall(); } else send('rtc', { data: { kind: 'ready' } }); } }
-    else if (d.kind === 'bye') { voice.partnerReady = false; closePc(); }
-    else if (d.kind === 'offer' && voice.ready) {
-      const pc = await makePc();
-      await pc.setRemoteDescription(d.sdp);
-      await flushIce();
-      await pc.setLocalDescription(await pc.createAnswer());
-      send('rtc', { data: { kind: 'answer', sdp: pc.localDescription } });
-    } else if (d.kind === 'answer' && voice.pc) { await voice.pc.setRemoteDescription(d.sdp); await flushIce(); }
-    else if (d.kind === 'ice' && d.candidate) {
-      if (voice.pc?.remoteDescription) { try { await voice.pc.addIceCandidate(d.candidate); } catch { /* ok */ } } else voice.pending.push(d.candidate);
+    const an = ctx.createAnalyser(); an.fftSize = 512;
+    ctx.createMediaStreamSource(stream).connect(an);
+    voice.meters.set(key, { an, buf: new Uint8Array(an.fftSize), on: false });
+  } catch { /* не критично */ }
+}
+function unmeter(key) { voice.meters.delete(key); markSpeaking(key, false); }
+function markSpeaking(key, on) {
+  const id = key === 'me' ? S.me?.id : key;
+  $$(`.slot[data-id="${id}"]`).forEach((e) => e.classList.toggle('speaking', on));
+  if (key !== 'me') S.stage?.setSpeaking?.(key, on);
+}
+setInterval(() => {
+  for (const [key, m] of voice.meters) {
+    m.an.getByteTimeDomainData(m.buf);
+    let sum = 0; for (const v of m.buf) { const d = (v - 128) / 128; sum += d * d; }
+    const on = Math.sqrt(sum / m.buf.length) > 0.035;
+    if (on !== m.on) { m.on = on; markSpeaking(key, on); }
+  }
+}, 120);
+
+function dropPeer(id) {
+  const p = voice.peers.get(id); if (!p) return;
+  voice.peers.delete(id); unmeter(id);
+  try { p.pc.close(); } catch { /* ok */ }
+  p.audio.srcObject = null; p.audio.remove();
+}
+function newPeer(id) {
+  dropPeer(id);
+  const pc = new RTCPeerConnection({ iceServers: voice.ice });
+  const audio = h('audio', { autoplay: true, playsinline: true });
+  audio.style.display = 'none'; document.body.append(audio);
+  const peer = { id, pc, tr: null, pending: voice.early.get(id) || [], audio, announced: false };
+  voice.early.delete(id);
+  voice.peers.set(id, peer);
+  pc.onicecandidate = (e) => { if (e.candidate) send('rtc', { to: id, data: { kind: 'ice', candidate: e.candidate } }); };
+  pc.ontrack = (e) => {
+    const stream = e.streams[0] || new MediaStream([e.track]);
+    audio.srcObject = stream; audio.muted = !canHear(); audio.play?.().catch(() => {});
+    meter(id, stream);
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'connected' && !peer.announced) { peer.announced = true; const n = S.room?.players.find((x) => x.id === id)?.nick; if (n) toast(`🔊 Голосовая связь с ${n}: слышите друг друга${voice.on ? '' : ' (ваш микрофон выключен)'}`, { ttl: 3500 }); }
+    if (pc.connectionState === 'failed') setTimeout(voiceSync, 1500);
+  };
+  return peer;
+}
+function attachTrack(peer) {
+  if (!peer.tr) return;
+  peer.tr.direction = 'sendrecv';
+  peer.tr.sender.replaceTrack(voice.on && canTalk() ? voice.track : null).catch(() => {});
+}
+async function startPeer(id) {
+  const peer = newPeer(id);
+  peer.tr = peer.pc.addTransceiver('audio', { direction: 'sendrecv' });
+  attachTrack(peer);
+  await peer.pc.setLocalDescription(await peer.pc.createOffer());
+  send('rtc', { to: id, data: { kind: 'offer', sdp: peer.pc.localDescription } });
+}
+async function flushIce(peer) { for (const c of peer.pending) { try { await peer.pc.addIceCandidate(c); } catch { /* ok */ } } peer.pending = []; }
+async function onRtc(m) {
+  const id = m.from, d = m.data || {};
+  if (!id || !S.room || S.room.bot || !S.me) return;
+  try {
+    if (d.kind === 'hi') { if (S.me.id < id) await startPeer(id); }
+    else if (d.kind === 'offer') {
+      const peer = newPeer(id);
+      await peer.pc.setRemoteDescription(d.sdp);
+      peer.tr = peer.pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio') || null;
+      attachTrack(peer);
+      await flushIce(peer);
+      await peer.pc.setLocalDescription(await peer.pc.createAnswer());
+      send('rtc', { to: id, data: { kind: 'answer', sdp: peer.pc.localDescription } });
+    } else if (d.kind === 'answer') {
+      const peer = voice.peers.get(id);
+      if (peer && !peer.pc.currentRemoteDescription) { await peer.pc.setRemoteDescription(d.sdp); await flushIce(peer); }
+    } else if (d.kind === 'ice' && d.candidate) {
+      const peer = voice.peers.get(id);
+      if (peer?.pc.remoteDescription) { try { await peer.pc.addIceCandidate(d.candidate); } catch { /* ok */ } }
+      else if (peer) peer.pending.push(d.candidate);
+      else voice.early.set(id, [...(voice.early.get(id) || []), d.candidate]);
     }
   } catch (e) { console.error('rtc', e); }
+}
+/** Согласовать соединения с теми, кто сейчас в комнате. Инициатор — игрок с меньшим ID. */
+function voiceSync() {
+  const r = S.room;
+  if (S.local || !r || r.bot || !S.me) { for (const id of [...voice.peers.keys()]) dropPeer(id); return; }
+  const ids = r.players.filter((p) => p.id !== S.me.id && p.online && !p.bot).map((p) => p.id);
+  for (const id of [...voice.peers.keys()]) if (!ids.includes(id)) dropPeer(id);
+  for (const id of ids) {
+    const p = voice.peers.get(id);
+    if (p && !['failed', 'closed'].includes(p.pc.connectionState)) continue;
+    if (S.me.id < id) startPeer(id).catch((e) => console.error('offer', e));
+    else if (Date.now() - (voice.hiAt.get(id) || 0) > 3000) { voice.hiAt.set(id, Date.now()); send('rtc', { to: id, data: { kind: 'hi' } }); }
+  }
+}
+setInterval(() => { if (S.room && !S.room.bot) voiceSync(); }, 6000);
+addEventListener('pointerup', () => { ensureCtx(); for (const p of voice.peers.values()) p.audio.play?.().catch(() => {}); }, { passive: true });
+
+function micOff() {
+  if (!voice.on && !voice.track) return;
+  voice.on = false;
+  for (const p of voice.peers.values()) p.tr?.sender.replaceTrack(null).catch(() => {});
+  voice.stream?.getTracks().forEach((t) => t.stop());
+  voice.stream = null; voice.track = null; unmeter('me'); updateMicButtons();
+}
+function stopVoice() { micOff(); for (const id of [...voice.peers.keys()]) dropPeer(id); voice.early.clear(); updateMicButtons(); }
+async function toggleMic() {
+  sfx.init(); ensureCtx();
+  if (!canTalk()) { toast('Вы немой: говорить в микрофон нельзя 🤐 — показывайте жестами.'); return; }
+  if (voice.on) { micOff(); toast('Микрофон выключен. Вы по-прежнему слышите остальных.'); return; }
+  try { voice.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch { toast('Нет доступа к микрофону. Нужны разрешение и защищённое соединение (HTTPS). Слушать других можно и без него.', { err: true }); return; }
+  voice.track = voice.stream.getAudioTracks()[0]; voice.on = true;
+  for (const p of voice.peers.values()) attachTrack(p);
+  meter('me', voice.stream);
+  updateMicButtons();
+  toast(S.room?.players.length > 1 ? 'Микрофон включён — вас слышат.' : 'Микрофон включён. Вас услышат, как только зайдёт друг.');
 }
 // ───────────── голос с ботом: распознавание речи → текст → ответ Лисы письменно ─────────────
 const speech = { rec: null, on: false };
@@ -654,6 +952,7 @@ function stopSpeech() {
 function toggleSpeech() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { toast('Распознавание речи не поддерживается этим браузером. В Chrome/Edge и Safari работает; в части приложений — нет. Пишите в чат.', { err: true, ttl: 7000 }); return; }
+  if (!canTalk()) { toast('Вы немой: говорить нельзя 🤐 — показывайте жестами.'); return; }
   if (speech.on) { stopSpeech(); toast('Микрофон выключен'); return; }
   const rec = new SR();
   rec.lang = 'ru-RU'; rec.continuous = true; rec.interimResults = true;
@@ -677,6 +976,14 @@ function toggleSpeech() {
   updateMicButtons();
 }
 const micClick = () => (S.room?.bot ? toggleSpeech() : toggleMic());
+// поворот головы: шлём камеру игрока остальным в комнате
+let lastLook = { yaw: 9, pitch: 9 };
+setInterval(() => {
+  if (!S.game || S.game.mode !== 3 || S.result || !S.stage?.getLook) return;
+  const l = S.stage.getLook();
+  if (Math.abs(l.yaw - lastLook.yaw) + Math.abs(l.pitch - lastLook.pitch) < 0.02) return;
+  lastLook = l; send('look', { yaw: +l.yaw.toFixed(3), pitch: +l.pitch.toFixed(3) });
+}, 200);
 $('#btn-mic').addEventListener('click', micClick);
 $('#btn-mic2').addEventListener('click', micClick);
 
@@ -699,8 +1006,23 @@ if (hashParams.get('access_token')) {
 }
 
 // горизонтальный режим: пробуем зафиксировать (работает в APK/PWA/полноэкранном режиме)
-try { screen.orientation?.lock?.('landscape').catch(() => {}); } catch { /* не поддерживается */ }
-addEventListener('pointerdown', () => { try { screen.orientation?.lock?.('landscape').catch(() => {}); } catch { /* ok */ } }, { once: true });
+// Автоповорот в горизонтальное положение. Браузер разрешает его только после касания пользователя и в полноэкранном
+// режиме: на первом же касании входим в полный экран и блокируем ландшафт (Android Chrome/Яндекс). В APK и
+// установленном PWA блокировка работает сразу. iPhone (Safari) блокировку не поддерживает: там остаётся подсказка «Поверните».
+let landscapeLocked = false;
+async function goLandscape() {
+  if (landscapeLocked || !screen.orientation?.lock) return;
+  try {
+    try { await screen.orientation.lock('landscape'); landscapeLocked = true; return; } catch { /* нужен полный экран */ }
+    const el = document.documentElement;
+    if (!document.fullscreenElement && el.requestFullscreen) await el.requestFullscreen({ navigationUI: 'hide' });
+    await screen.orientation.lock('landscape');
+    landscapeLocked = true;
+  } catch { /* не поддерживается — остаётся подсказка о повороте */ }
+}
+addEventListener('pointerup', () => { goLandscape(); }, { passive: true });
+$('#rotate').addEventListener('click', goLandscape);
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) landscapeLocked = false; });
 
 // ───────────── качество графики и FPS ─────────────
 const QNAMES = { auto: 'Авто', 0: 'Низкое', 1: 'Среднее', 2: 'Высокое' };
@@ -713,3 +1035,10 @@ $$('.q-btn').forEach((b) => b.addEventListener('click', () => {
   toast(`Графика: ${QNAMES[qpref]}${qpref === 'auto' ? ' (подстраивается под устройство)' : ''}`);
 }));
 Scenes?.setFpsHook((fps, level, auto) => { $('#fps').textContent = `${Math.round(fps)} FPS · ${auto ? 'авто: ' : ''}${QNAMES[level]}`; });
+
+// ───────────── сюжетный режим ─────────────
+var Story = null;
+if (StoryMod) {
+  Story = StoryMod.createStoryUI({ $, $$, h, S, send, toast, sfx, Scenes, show, route, disposeStage, ensureStage });
+  $('#btn-story').addEventListener('click', () => Story.open());
+} else $('#btn-story').classList.add('hidden');

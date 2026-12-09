@@ -1,0 +1,404 @@
+// «Дальтоник»: сюжетный режим — экраны (штаб, магазин, гардероб, HUD поля/вызова, допрос) и ход миссий.
+// Логика и данные — в story.js (L). Здесь DOM и связь с 3D-сценами и с игрой «обезвредить бомбу с ботом».
+import * as L from './story.js';
+
+export function createStoryUI(ctx) {
+  const { $, $$, h, S, send, toast, sfx } = ctx;
+  let P = L.newProfile();
+  let run = null;          // текущая миссия {m, i, share}
+  let tab = 'missions';
+  let saveTimer = null;
+  const timers = new Set();
+  const intervals = new Set();
+  const defaultResultLabels = { next: '', lobby: '' };
+
+  // ───────────── сохранение ─────────────
+  const keyOf = () => (S.local ? 'story:local' : S.me?.guest ? 'story:guest' : `story:${S.me?.id || 'x'}`);
+  const cosMsg = () => ({ hat: P.equip.hat, glasses: P.equip.glasses, uniform: P.equip.uniform });
+  function load(serverBlob) {
+    let local = null, srv = null;
+    try { local = JSON.parse(localStorage.getItem(keyOf())); } catch { /* пусто */ }
+    try { srv = serverBlob ? JSON.parse(serverBlob) : null; } catch { /* пусто */ }
+    const a = local ? L.sanitizeProfile(local) : null, b = srv ? L.sanitizeProfile(srv) : null;
+    P = a && b ? (b.t > a.t ? b : a) : (a || b || L.newProfile());
+    renderWallet();
+    if (!S.local) send('cosmetic', cosMsg());
+  }
+  function save() {
+    P.t += 1;
+    try { localStorage.setItem(keyOf(), JSON.stringify(P)); } catch { /* ok */ }
+    renderWallet();
+    if (S.local) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => send('story.save', { data: JSON.stringify(P) }), 800);
+  }
+  function renderWallet() {
+    $('#st-money').textContent = `${P.money} ₽`;
+    $('#st-bt').textContent = `${P.bt} БТ`;
+  }
+  const later = (fn, ms) => { const id = setTimeout(() => { timers.delete(id); fn(); }, ms); timers.add(id); return id; };
+  const every = (fn, ms) => { const id = setInterval(fn, ms); intervals.add(id); return id; };
+  function stopTimers() { for (const t of timers) clearTimeout(t); for (const t of intervals) clearInterval(t); timers.clear(); intervals.clear(); }
+
+  // ───────────── сцены ─────────────
+  function mount(kind, opts) {
+    ctx.disposeStage();
+    S.stageKey = `story:${kind}`;
+    $('#stage').classList.remove('gray');
+    if (!ctx.Scenes) return null;
+    try { S.stage = new ctx.Scenes[kind]($('#stage'), opts); return S.stage; }
+    catch (e) { console.error(e); S.stage = null; toast('Не удалось запустить 3D (WebGL).', { err: true }); return null; }
+  }
+
+  // ───────────── модальное окно ─────────────
+  function modal(title, body, buttons) {
+    const box = $('#story-modal-body');
+    box.replaceChildren(
+      h('h2', {}, title),
+      ...(Array.isArray(body) ? body : [body]).map((x) => (typeof x === 'string' ? h('p', {}, x) : x)),
+      h('div', { class: 'st-btns' }, buttons.map((b) => h('button', { class: `btn ${b.cls || ''}`, onclick: () => { hideModal(); b.fn?.(); } }, b.label))),
+    );
+    $('#story-modal').classList.remove('hidden');
+  }
+  function hideModal() { $('#story-modal').classList.add('hidden'); }
+
+  // ───────────── штаб ─────────────
+  const ICON = { bomb: '💣 Бомба', dig: '📡 Поле', drive: '🚓 Вызов', interrogate: '🕵 Допрос' };
+  function open() {
+    stopTimers(); hideModal(); run = null;
+    S.storyScreen = 'story'; S.storyPending = null;
+    ctx.show('story');
+    renderWallet();
+    renderTab();
+  }
+  function close() {
+    stopTimers(); hideModal(); run = null;
+    S.storyScreen = null; S.storyPending = null;
+    ctx.route();
+  }
+  function renderTab() {
+    $$('#st-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.st === tab));
+    const pane = $('#st-pane'); pane.replaceChildren();
+    $('#screen-story').classList.toggle('wardrobe', tab === 'wardrobe');
+    if (tab === 'wardrobe') { mount('WardrobeStage', { cos: P.equip, nick: S.me?.nick || 'Вы' }); renderWardrobe(pane); return; }
+    if (S.stageKey !== 'menu:') { ctx.disposeStage(); ctx.ensureStage('menu'); }
+    if (tab === 'shop') renderShop(pane); else renderMissions(pane);
+  }
+  $$('#st-tabs button').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.st; renderTab(); }));
+  $('#st-back').addEventListener('click', close);
+
+  function stepsLine(m) { return m.steps.map((s) => ICON[s.type]).join('  →  '); }
+  function renderMissions(pane) {
+    const s = P.stats;
+    pane.append(h('div', { class: 'st-stats' }, `Вызовов: ${s.calls} · Бомб найдено: ${s.bombs} · Монет: ${s.coins} · Арестов: ${s.arrests}`));
+    const list = h('div', { class: 'mission-list' });
+    for (const m of L.MISSIONS) {
+      const done = P.done.includes(m.id), open_ = L.isUnlocked(P, m);
+      list.append(h('div', { class: `mission${done ? ' done' : ''}${open_ ? '' : ' locked'}` },
+        h('div', { class: 'mi-head' }, h('b', {}, `${done ? '✅' : open_ ? '▶' : '🔒'} ${m.title}`), h('span', { class: 'reward' }, `${m.reward} ₽${m.bt ? ` + ${m.bt} БТ` : ''}`)),
+        h('div', { class: 'st' }, stepsLine(m)),
+        open_ ? h('button', { class: 'btn small primary', onclick: () => brief(m) }, done ? 'Повторить' : 'Начать') : h('div', { class: 'st' }, 'Пройдите предыдущую миссию')));
+    }
+    if (P.done.length) {
+      list.append(h('div', { class: 'mission free' },
+        h('div', { class: 'mi-head' }, h('b', {}, '🎲 Свободный вызов'), h('span', { class: 'reward' }, 'новый каждый раз')),
+        h('div', { class: 'st' }, 'Случайное поле, вызов или допрос. Чем больше выполнено, тем выше награда.'),
+        h('button', { class: 'btn small', onclick: () => brief(L.freeMission(P)) }, 'Взять вызов')));
+    }
+    pane.append(list);
+  }
+  function brief(m) {
+    const needs = [];
+    if (m.steps.some((s) => s.type === 'bomb') && !L.hasItem(P, 'pliers')) needs.push('Без щипцов-кусачек провод перекусывается около 7 секунд — таймер при этом идёт.');
+    modal(m.title, [m.brief, h('div', { class: 'st' }, `Этапы: ${stepsLine(m)}`), h('div', { class: 'st' }, `Награда: ${m.reward} ₽${m.bt ? ` и ${m.bt} БТ за чистое прохождение` : ''}`), needs.length ? h('div', { class: 'warn' }, needs.join(' ')) : null],
+      [{ label: 'Отмена' }, { label: '🚀 Выехать', cls: 'primary', fn: () => startMission(m) }]);
+  }
+
+  // ───────────── магазин ─────────────
+  function renderShop(pane) {
+    pane.append(h('div', { class: 'exchange' },
+      h('div', {}, h('b', {}, '💱 Обмен: '), `1 БТокин = ${L.MONEY_PER_BT} ₽. БТокины нужны для косметики в гардеробе (видна в онлайн-играх).`),
+      h('div', { class: 'ex-row' },
+        h('input', { id: 'ex-n', type: 'number', min: '1', value: '1', class: 'ex-input' }),
+        h('button', { class: 'btn small primary', onclick: () => { const r = L.exchange(P, Number($('#ex-n').value)); toast(r.msg, { err: !r.ok }); if (r.ok) { save(); renderTab(); } } }, 'Обменять'))));
+    const grid = h('div', { class: 'shop-grid' });
+    for (const it of L.ITEMS) {
+      const own = L.hasItem(P, it.id), locked = it.requires && !L.hasItem(P, it.requires);
+      grid.append(h('div', { class: `shop-item${own ? ' own' : ''}` },
+        h('b', {}, it.name), h('div', { class: 'st' }, it.desc),
+        own ? h('div', { class: 'owned' }, '✔ Куплено')
+          : h('button', { class: 'btn small primary', disabled: P.money < it.cost || locked ? 'disabled' : false, onclick: () => { const r = L.buyItem(P, it.id); toast(r.msg, { err: !r.ok }); if (r.ok) { sfx.win?.(); save(); renderTab(); } } }, locked ? `Нужно: ${L.ITEM_BY_ID[it.requires].name}` : `${it.cost} ₽`)));
+    }
+    pane.append(grid);
+  }
+
+  // ───────────── гардероб ─────────────
+  function renderWardrobe(pane) {
+    const groups = [['hat', '🎩 Шапки'], ['glasses', '🕶 Очки'], ['uniform', '👮 Форма']];
+    pane.append(h('div', { class: 'st' }, 'Надетое видят другие игроки в онлайн-режимах. Покупки — за БТокины (обмен в магазине).'));
+    for (const [slot, title] of groups) {
+      pane.append(h('h4', {}, title));
+      const row = h('div', { class: 'cos-row' });
+      for (const c of L.COSMETICS.filter((x) => x.slot === slot)) {
+        const own = P.cosOwned.includes(c.id), on = P.equip[slot] === c.id;
+        row.append(h('button', {
+          class: `cos${on ? ' on' : ''}${own ? '' : ' buy'}`,
+          onclick: () => {
+            if (!own) { const r = L.buyCosmetic(P, c.id); toast(r.msg, { err: !r.ok }); if (!r.ok) return; }
+            L.equip(P, c.id); save(); send('cosmetic', cosMsg()); S.stage?.setCos?.(P.equip); renderTab();
+          },
+        }, h('span', {}, c.name), h('small', {}, on ? 'надето' : own ? 'надеть' : `${c.cost} БТ`)));
+      }
+      pane.append(row);
+    }
+  }
+
+  // ───────────── ход миссии ─────────────
+  function startMission(m) {
+    run = { m, i: 0, share: 1, paid: 0 };
+    runStep();
+  }
+  function runStep() {
+    const st = run.m.steps[run.i];
+    hideModal(); stopTimers();
+    if (st.type === 'bomb') startDefuse((ok, outcome) => finishStep(ok, ok ? 1 : L.explosionShare(P), ok ? '' : (outcome === 'timeout' ? 'Время вышло.' : 'Бомба взорвалась.')), 'Бомба! Работаете в паре с ботом Лисой: она на связи в чате.');
+    else if (st.type === 'dig') startDig(st);
+    else if (st.type === 'drive') startDrive(st);
+    else startQuiz(st);
+  }
+  function finishStep(ok, share, note = '') {
+    if (!run) return;
+    stopTimers(); ctx.disposeStage();
+    S.storyScreen = 'story'; ctx.show('story');
+    if (!ok) {
+      const pay = Math.round(run.m.reward * Math.max(0, share) * 0.5);
+      if (pay) { P.money += pay; }
+      save();
+      modal('Миссия провалена', [note || 'Не получилось.', pay ? `Вы сохранили часть награды: ${pay} ₽.` : 'Награды нет. Купите снаряжение в магазине и повторите.'], [{ label: 'В штаб', cls: 'primary', fn: () => { run = null; open(); } }]);
+      return;
+    }
+    run.share *= share;
+    if (run.i + 1 < run.m.steps.length) {
+      run.i += 1;
+      modal('Этап выполнен', [note || 'Отлично! Едем дальше.', h('div', { class: 'st' }, `Дальше: ${ICON[run.m.steps[run.i].type]}`)], [{ label: '▶ Продолжить', cls: 'primary', fn: runStep }]);
+      return;
+    }
+    const r = L.completeMission(P, run.m, run.share);
+    save();
+    const m = run.m; run = null;
+    modal(`«${m.title}» выполнена!`, [note, `Награда: +${r.pay} ₽${r.bt ? ` и +${r.bt} БТ` : ''}.`].filter(Boolean), [{ label: 'В штаб', cls: 'primary', fn: open }]);
+  }
+  function abort() {
+    modal('Прервать миссию?', 'Прогресс этапа будет потерян, награды не будет.', [{ label: 'Продолжить' }, { label: 'Прервать', cls: 'danger', fn: () => { stopTimers(); ctx.disposeStage(); S.storyScreen = 'story'; run = null; open(); } }]);
+  }
+  $('#fd-exit').addEventListener('click', abort);
+  $('#dr-exit').addEventListener('click', abort);
+
+  // ───────────── обезвреживание бомбы с ботом (обычная игра на двоих) ─────────────
+  function startDefuse(after, text) {
+    ctx.disposeStage();
+    S.storyPending = { after, started: false };
+    S.storyScreen = null;
+    toast(`💣 ${text}`, { ttl: 6000 });
+    if (!S.stageKey) ctx.ensureStage('menu');
+    send('room.bot');
+  }
+  /** Вызывается клиентом, когда пришла комната: сразу стартуем раунд. */
+  function onRoom(room) {
+    const p = S.storyPending;
+    if (!p || p.started || !room?.bot) return;
+    if (room.phase === 'lobby') { p.started = true; send('room.start'); }
+  }
+  function decorateResult(m) {
+    const next = $('#btn-next'), lob = $('#btn-tolobby');
+    if (!defaultResultLabels.next) { defaultResultLabels.next = next.textContent; defaultResultLabels.lobby = lob.textContent; }
+    const p = S.storyPending;
+    if (!p) { next.textContent = defaultResultLabels.next; lob.textContent = defaultResultLabels.lobby; lob.classList.remove('hidden'); return; }
+    next.textContent = '➡ Вернуться к сюжету'; lob.classList.add('hidden');
+    const share = m.outcome === 'defused' ? 'Бомба обезврежена — этап засчитан.' : L.explosionShare(P) ? `Взрыв! Броня спасла: сохраните ${Math.round(L.explosionShare(P) * 100)}% награды.` : 'Взрыв! Этап провален. Маска и бронежилет смягчают исход.';
+    $('#res-sub').textContent = `${share} ${$('#res-sub').textContent}`;
+  }
+  /** Кнопка «Вернуться к сюжету». Возвращает true, если это был сюжет. */
+  function afterDefuse() {
+    const p = S.storyPending; if (!p) return false;
+    const m = S.result;
+    S.storyPending = null; S.storyScreen = 'story';
+    $('#result-overlay').classList.add('hidden');
+    send('room.leave');
+    const ok = m?.outcome === 'defused';
+    if (ok) { P.stats.bombs += 1; save(); }
+    p.after(ok, m?.outcome);
+    return true;
+  }
+  /** Перерезание провода занимает время — зависит от щипцов. */
+  const cutDelay = () => L.cutSeconds(P);
+  const pendingBomb = () => !!S.storyPending;
+
+  // ───────────── металлоискатель ─────────────
+  function startDig(step, resume) {
+    const d = resume || { field: L.genField((Math.random() * 1e6) | 0 || 1, step), bombsLeft: step.bombs, end: Date.now() + step.time * 1000, pos: null, coins: 0 };
+    d.leftMs = d.leftMs ?? 0;
+    run.dig = d;
+    if (resume) d.end = Date.now() + resume.leftMs;
+    S.storyScreen = 'field'; ctx.show('field');
+    const stage = mount('DigStage', { field: d.field, range: L.detectorRange(P), digTime: L.digSeconds(P), discriminate: L.hasItem(P, 'det3'), probe: L.hasItem(P, 'probe'), pos: d.pos });
+    if (!stage) { later(() => finishStep(true, 0.5, 'Без 3D поле пропущено: награда урезана.'), 300); return; }
+    $('#fd-hint').classList.remove('hidden');
+    later(() => $('#fd-hint').classList.add('hidden'), 9000);
+    stage.onFind = (it) => onFind(it, stage);
+    const hud = () => {
+      const left = Math.max(0, Math.ceil((d.end - Date.now()) / 1000));
+      $('#fd-timer').textContent = `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
+      $('#fd-timer').classList.toggle('low', left < 30);
+      $('#fd-info').textContent = `💣 ${d.bombsLeft} · 🪙 +${d.coins} ₽`;
+      const sg = stage.signal || { strength: 0 };
+      $('#fd-meter').style.width = `${Math.round(sg.strength * 100)}%`;
+      $('#fd-meter').style.background = sg.strength > 0.6 ? '#ff4b32' : sg.strength > 0.15 ? '#ffb020' : '#4be08a';
+      $('#fd-probe').textContent = L.hasItem(P, 'probe') && sg.type ? ({ bomb: '💣 крупный металл', coin: '🪙 мелкий металл', junk: '🗑 железо' })[sg.type] : '';
+      if (left <= 0) { stopTimers(); finishStep(false, 0, 'Время на раскопки вышло.'); }
+    };
+    hud(); every(hud, 200);
+  }
+  $('#fd-dig').addEventListener('click', () => S.stage?.startDig?.());
+  function onFind(it, stage) {
+    const d = run?.dig; if (!d) return;
+    if (it.type === 'empty') toast('Пусто… только земля.', { ttl: 1800 });
+    else if (it.type === 'junk') toast(`🗑 ${it.name} — мусор.`, { ttl: 2200 });
+    else if (it.type === 'coin') { d.coins += it.value; P.money += it.value; P.stats.coins += 1; save(); toast(`🪙 Монета! +${it.value} ₽`, { ttl: 2200 }); sfx.win?.(); }
+    else if (it.type === 'bomb') {
+      d.bombsLeft -= 1;
+      d.pos = { x: stage.px, z: stage.pz, yaw: stage.yaw };
+      d.leftMs = Math.max(0, d.end - Date.now());
+      stopTimers();
+      modal('💣 Нашли закладку!', 'Это настоящая бомба. Вызываем Лису — обезвредите её вместе.', [{ label: 'К бомбе', cls: 'primary', fn: () => startDefuse((ok, outcome) => {
+        if (!ok) { finishStep(false, L.explosionShare(P), outcome === 'timeout' ? 'Время вышло.' : 'Бомба взорвалась на поле.'); return; }
+        if (d.bombsLeft > 0) { S.storyScreen = 'field'; modal('Бомба обезврежена', `На поле осталось закладок: ${d.bombsLeft}. Продолжаем поиск.`, [{ label: 'Дальше', cls: 'primary', fn: () => startDig(run.m.steps[run.i], d) }]); }
+        else finishStep(true, 1, `Все закладки найдены. Монеты на раскопках: +${d.coins} ₽.`);
+      }, 'Обезвреживание закладки с ботом Лисой.') }]);
+    }
+  }
+
+  // ───────────── вызовы на машине ─────────────
+  function startDrive(step) {
+    const seed = (Math.random() * 1e6) | 0 || 1;
+    const city = L.genCity(seed), { start, points } = L.pickCalls(seed, step.calls);
+    const d = { city, points, crashes: 0, idx: 0, end: Date.now() + step.time * 1000 };
+    run.drive = d;
+    S.storyScreen = 'drive'; ctx.show('drive');
+    const stage = mount('DriveStage', { city, start, speedMul: L.carSpeed(P), calls: points });
+    if (!stage) { later(() => finishStep(true, 0.5, 'Без 3D поездка пропущена: награда урезана.'), 300); return; }
+    const gps = L.hasItem(P, 'gps');
+    $('#dr-canvas').classList.toggle('hidden', !gps);
+    stage.onCrash = (n) => { d.crashes = n; toast('💥 Авария! Аккуратнее.', { ttl: 1500, err: true }); };
+    stage.onArrive = (i, last) => {
+      d.idx = i;
+      if (last) { const share = Math.max(0.6, 1 - d.crashes * 0.07); stopTimers(); finishStep(true, share, d.crashes ? `Аварий: ${d.crashes} — награда снижена.` : 'Приехали без единой царапины!'); }
+      else toast(`📍 Адрес ${i}/${points.length}. Едем к следующему.`, { ttl: 3000 });
+    };
+    const bind = (id, down, up) => {
+      const el = $(id);
+      const on = (e) => { e.preventDefault(); down(); }, off = (e) => { e.preventDefault(); up(); };
+      el.onpointerdown = on; el.onpointerup = off; el.onpointerleave = off; el.onpointercancel = off;
+    };
+    bind('#dr-l', () => { stage.input.steer = 1; }, () => { stage.input.steer = 0; });
+    bind('#dr-r', () => { stage.input.steer = -1; }, () => { stage.input.steer = 0; });
+    bind('#dr-gas', () => { stage.input.gas = 1; }, () => { stage.input.gas = 0; });
+    bind('#dr-brake', () => { stage.input.brake = 1; }, () => { stage.input.brake = 0; });
+    $('#dr-siren').onclick = () => { stage.siren = !stage.siren; };
+    const cv = $('#dr-canvas'), cx = cv.getContext('2d');
+    const hud = () => {
+      const left = Math.max(0, Math.ceil((d.end - Date.now()) / 1000));
+      $('#dr-timer').textContent = `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
+      $('#dr-timer').classList.toggle('low', left < 20);
+      $('#dr-info').textContent = `📍 ${Math.min(d.idx + 1, points.length)}/${points.length} · 💥 ${d.crashes}`;
+      $('#dr-speed').textContent = `${Math.round(stage.speedKmh)} км/ч`;
+      const map = stage.getMap(), dst = map.dest;
+      if (dst) {
+        const dx = dst[0] - map.car.x, dz = dst[1] - map.car.z, dist = Math.hypot(dx, dz);
+        const ang = Math.atan2(dx, -dz); // 0 = север (−Z)
+        const names = ['север', 'северо-восток', 'восток', 'юго-восток', 'юг', 'юго-запад', 'запад', 'северо-запад'];
+        $('#dr-text').textContent = gps ? `${Math.round(dist)} м` : `Цель: ${Math.round(dist / 10) * 10} м на ${names[(Math.round(ang / (Math.PI / 4)) + 8) % 8]}`;
+      }
+      if (gps) {
+        const W = cv.width, sc = W / map.size;
+        cx.clearRect(0, 0, W, W); cx.fillStyle = 'rgba(10,12,14,0.78)'; cx.fillRect(0, 0, W, W);
+        cx.strokeStyle = 'rgba(190,200,210,0.35)'; cx.lineWidth = 2;
+        for (let i = 0; i <= L.CITY.n; i++) { const p = i * L.CITY.pitch * sc; cx.beginPath(); cx.moveTo(p, 0); cx.lineTo(p, W); cx.moveTo(0, p); cx.lineTo(W, p); cx.stroke(); }
+        if (dst) { cx.fillStyle = '#ffb020'; cx.beginPath(); cx.arc(dst[0] * sc, dst[1] * sc, 6 + 2 * Math.sin(Date.now() / 200), 0, 7); cx.fill(); }
+        cx.save(); cx.translate(map.car.x * sc, map.car.z * sc); cx.rotate(Math.PI - map.car.h); cx.fillStyle = '#fff'; cx.beginPath(); cx.moveTo(0, -7); cx.lineTo(5, 6); cx.lineTo(-5, 6); cx.closePath(); cx.fill(); cx.restore();
+      }
+      if (left <= 0) { stopTimers(); finishStep(false, 0, 'Вы не успели на вызов.'); }
+    };
+    hud(); every(hud, 120);
+  }
+
+  // ───────────── допрос ─────────────
+  let qz = null;
+  function startQuiz(step) {
+    const c = L.CASE_BY_ID[step.caseId];
+    qz = { st: L.newInterrogation(step.caseId, { liedet: L.hasItem(P, 'liedet'), vest: L.hasItem(P, 'vest') }), selQ: null, selE: null, tab: 'ask', c };
+    S.storyScreen = 'quiz'; ctx.show('quiz');
+    mount('InterrogationStage', { suspect: c.suspect });
+    renderQuiz();
+    modal(`Дело: ${c.title}`, [c.intro, h('div', { class: 'st' }, `Подозреваемый: ${c.suspect.name}, ${c.suspect.age}. Вопросов: 6. Ловите ложь уликами. Три неверных довода — допрос сорван.`)], [{ label: 'Войти в допросную', cls: 'primary' }]);
+  }
+  function mood(m, back = 3000) { S.stage?.setMood?.(m); if (m !== 'calm') later(() => S.stage?.setMood?.(L.confessed(qz.st) ? 'broken' : 'calm'), back); }
+  function renderQuiz() {
+    const root = $('#quiz-root'), st = qz.st, c = qz.c;
+    const log = h('div', { class: 'qz-log', id: 'qz-log' });
+    for (const e of st.log) {
+      if (e.sys) { log.append(h('div', { class: `bubble sys${e.hit ? ' hit' : ''}` }, e.text)); continue; }
+      log.append(h('div', { class: 'bubble q' }, `— ${e.q}`), h('div', { class: `bubble a${e.flag === 'lie' ? ' lie' : ''}` }, `«${e.a}»`, h('i', {}, e.tell), e.flag ? h('span', { class: 'flag' }, e.flag === 'lie' ? '🔴 ложь' : '🟢 правда') : null));
+    }
+    if (!st.log.length) log.append(h('div', { class: 'st' }, 'Задайте первый вопрос. Следите за языком тела.'));
+    const asked = c.questions.filter((q) => st.asked.includes(q.id));
+    const left = c.questions.filter((q) => !st.asked.includes(q.id));
+    const ask = h('div', { class: 'qz-list' }, left.map((q) => h('button', { class: 'btn small', disabled: st.left <= 0 || st.done ? 'disabled' : false, onclick: () => doAsk(q.id) }, q.q)));
+    const ev = h('div', { class: 'qz-ev' },
+      h('div', { class: 'st' }, '1) Выберите ответ, 2) улику, 3) «Предъявить».'),
+      h('div', { class: 'qz-list' }, asked.map((q) => h('button', { class: `btn small${qz.selQ === q.id ? ' sel' : ''}${st.broken.includes(q.id) ? ' done' : ''}`, onclick: () => { qz.selQ = q.id; renderQuiz(); } }, `«${q.a.slice(0, 44)}${q.a.length > 44 ? '…' : ''}»`))),
+      h('div', { class: 'qz-list' }, c.evidence.map((e) => h('button', { class: `btn small${qz.selE === e.id ? ' sel' : ''}`, onclick: () => { qz.selE = e.id; renderQuiz(); } }, e.text))),
+      h('button', { class: 'btn primary', disabled: !(qz.selQ && qz.selE) || st.done ? 'disabled' : false, onclick: doPresent }, '📎 Предъявить улику'));
+    root.replaceChildren(
+      h('div', { class: 'qz-top' },
+        h('b', {}, `🕵 ${c.title}`), h('span', { class: 'pill' }, `Вопросов: ${st.left}`), h('span', { class: 'pill' }, `Ошибок: ${st.strikes}/${st.maxStrikes}`), h('span', { class: 'pill' }, `Опровергнуто: ${st.broken.length}${c.guilty ? `/${c.need}` : ''}`),
+        h('button', { class: 'btn small', onclick: abort }, '✕')),
+      h('div', { class: 'qz-body' },
+        h('div', { class: 'qz-col' }, log),
+        h('div', { class: 'qz-col qz-act' },
+          h('div', { class: 'seg' }, h('button', { class: qz.tab === 'ask' ? 'active' : '', onclick: () => { qz.tab = 'ask'; renderQuiz(); } }, '❓ Вопросы'), h('button', { class: qz.tab === 'ev' ? 'active' : '', onclick: () => { qz.tab = 'ev'; renderQuiz(); } }, '📎 Улики')),
+          qz.tab === 'ask' ? ask : ev)),
+      h('div', { class: 'qz-verdict' }, h('span', { class: 'st' }, 'Вердикт:'),
+        h('button', { class: 'btn danger', onclick: () => confirmVerdict(true) }, '⚖ Виновен'), h('button', { class: 'btn', onclick: () => confirmVerdict(false) }, '⚖ Невиновен')));
+    const lg = $('#qz-log'); if (lg) lg.scrollTop = lg.scrollHeight;
+  }
+  function doAsk(qid) {
+    const r = L.ask(qz.st, qid);
+    if (!r.ok) { toast(r.msg, { err: true }); return; }
+    mood(L.CASE_BY_ID[qz.st.caseId].questions.find((q) => q.id === qid).lie ? 'nervous' : 'calm');
+    sfx.click?.();
+    renderQuiz();
+  }
+  function doPresent() {
+    const r = L.present(qz.st, qz.selQ, qz.selE);
+    qz.selQ = null; qz.selE = null;
+    if (!r.ok) { toast(r.msg, { err: true }); return; }
+    qz.st.log.push({ sys: true, hit: r.hit, text: r.msg });
+    if (r.hit) { S.stage?.setMood?.(L.confessed(qz.st) ? 'broken' : 'nervous'); later(() => S.stage?.setMood?.(L.confessed(qz.st) ? 'broken' : 'calm'), 3000); sfx.win?.(); }
+    else S.stage?.flash?.();
+    renderQuiz();
+    if (r.over) { qz.st.done = true; later(() => finishQuiz({ ok: false, share: 0, text: 'Подозреваемый потребовал адвоката. Допрос сорван.' }), 900); }
+    else if (r.hit && L.confessed(qz.st)) toast('Признание получено! Можно выносить вердикт.', { ttl: 4000 });
+  }
+  function confirmVerdict(guilty) {
+    modal('Вынести вердикт?', guilty ? 'Вы объявляете подозреваемого ВИНОВНЫМ.' : 'Вы объявляете подозреваемого НЕВИНОВНЫМ.', [{ label: 'Ещё подумаю' }, { label: 'Да', cls: 'primary', fn: () => finishQuiz(L.verdict(qz.st, guilty)) }]);
+  }
+  function finishQuiz(r) {
+    if (!run) return;
+    if (r.ok && qz.c.guilty) { P.stats.arrests += 1; save(); }
+    const text = `${r.text}${r.ok ? ` Награда этапа: ${Math.round(r.share * 100)}%.` : ''}`;
+    finishStep(r.ok, r.share, text);
+  }
+
+  return { open, close, load, save, onRoom, decorateResult, afterDefuse, pendingBomb, cutDelay, profile: () => P, reset() { stopTimers(); run = null; qz = null; S.storyPending = null; S.storyScreen = null; } };
+}

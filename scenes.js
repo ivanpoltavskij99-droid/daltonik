@@ -957,3 +957,966 @@ export class MenuStage extends Stage {
     this.camera.lookAt(0, -0.1, 0);
   }
 }
+
+// ───────────── сцена: комната полицейских (режим на троих) ─────────────
+// Дальтоник сидит спереди, глухой и немой — за столом напротив. Бомбу видит (и режет) только дальтоник.
+// Головы полицейских поворачиваются так же, как камеры их игроков; немой поднимает руку с пальцами.
+const SEATS = {
+  defuser: { pos: [0, 4.4], face: Math.PI },
+  intel: { pos: [-2.1, -2.4], face: 0 },
+  mute: { pos: [2.1, -2.4], face: 0 },
+};
+const SEAT_Y = -2.05;
+const COP_SCALE = 1.3;
+
+function nameSprite(text) {
+  const [c, x] = makeCanvas(256, 64);
+  x.fillStyle = 'rgba(0,0,0,0.6)'; x.fillRect(0, 8, 256, 48);
+  x.fillStyle = '#fff'; x.font = 'bold 28px sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText(String(text).slice(0, 14), 128, 33);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: canvasTex(c), transparent: true, depthTest: false, toneMapped: false }));
+  sp.scale.set(0.9, 0.225, 1); sp.renderOrder = 11;
+  return sp;
+}
+
+const UNI_COLOR = { un_navy: 0x1c2a44, un_black: 0x15171b, un_desert: 0x9a8454, un_forest: 0x39502f, un_crimson: 0x5a1626 };
+function makeCop(role, nick, cos) {
+  const g = new THREE.Group();
+  const navy = std(cos?.uniformColor ?? UNI_COLOR[cos?.uniform] ?? 0x1c2a44, { roughness: 0.7 });
+  const skin = std(0xd9a98a, { roughness: 0.8 });
+  const dark = std(0x111418, { roughness: 0.6 });
+  const box = (w, h, d, m, x, y, z, parent = g) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.position.set(x, y, z); o.castShadow = true; parent.add(o); return o; };
+  // стул, ноги, торс
+  box(0.7, 0.08, 0.6, dark, 0, -0.06, 0.05);
+  box(0.7, 0.55, 0.06, dark, 0, 0.25, -0.3);
+  for (const s of [-1, 1]) {
+    box(0.2, 0.18, 0.62, navy, s * 0.15, 0.06, 0.3);
+    box(0.19, 0.6, 0.19, navy, s * 0.15, -0.25, 0.58);
+    box(0.22, 0.1, 0.32, dark, s * 0.15, -0.58, 0.68);
+  }
+  box(0.56, 0.72, 0.32, navy, 0, 0.42, 0);
+  box(0.4, 0.4, 0.02, dark, 0, 0.5, 0.17); // бронежилет
+  box(0.1, 0.1, 0.02, std(0xe8c14a, { metalness: 0.8, roughness: 0.3 }), 0.14, 0.62, 0.185); // значок
+  // голова
+  const head = new THREE.Group(); head.position.y = 0.86;
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.17, 20, 16), skin); skull.position.y = 0.17; skull.castShadow = true; head.add(skull);
+  for (const s of [-1, 1]) box(0.035, 0.035, 0.03, dark, s * 0.065, 0.2, 0.155, head); // глаза
+  const mouth = box(0.07, 0.02, 0.03, dark, 0, 0.09, 0.16, head);
+  const hat = cos?.hat || 'hat_cap';
+  const mesh = (geo, m, x, y, z, parent = head) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.castShadow = true; parent.add(o); return o; };
+  if (hat === 'hat_cap') {
+    const capTop = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.11, 20), navy); capTop.position.y = 0.34; head.add(capTop);
+    box(0.26, 0.02, 0.14, dark, 0, 0.3, 0.2, head); // козырёк
+    box(0.05, 0.05, 0.02, std(0xe8c14a, { metalness: 0.8 }), 0, 0.35, 0.2, head);
+  } else if (hat === 'hat_beret') {
+    const b = mesh(new THREE.SphereGeometry(0.2, 18, 10), std(0x1d3b8c, { roughness: 0.9 }), 0.02, 0.33, 0); b.scale.set(1.1, 0.35, 1.05);
+  } else if (hat === 'hat_beanie') {
+    mesh(new THREE.SphereGeometry(0.19, 18, 12, 0, Math.PI * 2, 0, Math.PI / 2), std(0xb33a3a, { roughness: 1 }), 0, 0.24, 0);
+    mesh(new THREE.SphereGeometry(0.045, 10, 8), std(0xf0f0f0, { roughness: 1 }), 0, 0.44, 0);
+  } else if (hat === 'hat_cowboy') {
+    const brown = std(0x6a4627, { roughness: 0.85 });
+    mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.02, 24), brown, 0, 0.31, 0);
+    mesh(new THREE.CylinderGeometry(0.14, 0.17, 0.17, 18), brown, 0, 0.4, 0);
+  } else if (hat === 'hat_helmet') {
+    mesh(new THREE.SphereGeometry(0.21, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.58), std(0x2d3a2a, { roughness: 0.5, metalness: 0.3 }), 0, 0.2, 0);
+    box(0.3, 0.03, 0.06, dark, 0, 0.29, 0.19, head);
+  } else if (hat === 'hat_top') {
+    const black = std(0x0b0b0d, { roughness: 0.4 });
+    mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.02, 22), black, 0, 0.31, 0);
+    mesh(new THREE.CylinderGeometry(0.14, 0.15, 0.3, 18), black, 0, 0.46, 0);
+    mesh(new THREE.CylinderGeometry(0.152, 0.152, 0.05, 18), std(0xb02a2a), 0, 0.38, 0);
+  }
+  const gl = cos?.glasses || 'gl_none';
+  if (gl === 'gl_shades') { box(0.31, 0.06, 0.04, std(0x050506, { roughness: 0.15, metalness: 0.6 }), 0, 0.2, 0.15, head); }
+  else if (gl === 'gl_round') { for (const sx of [-1, 1]) { const r = mesh(new THREE.TorusGeometry(0.048, 0.01, 6, 16), std(0xd6b04a, { metalness: 0.9, roughness: 0.3 }), sx * 0.07, 0.2, 0.165); r.castShadow = false; } box(0.05, 0.01, 0.01, dark, 0, 0.205, 0.168, head); }
+  else if (gl === 'gl_visor') { box(0.33, 0.08, 0.05, std(0x27d6ff, { roughness: 0.1, metalness: 0.4, emissive: 0x0a5566, transparent: true, opacity: 0.75 }), 0, 0.2, 0.155, head); }
+  if (role === 'intel') { // глухой — наушники-заглушки на ушах
+    for (const s of [-1, 1]) { const m = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.05, 14), std(0xc43b3b)); m.rotation.z = Math.PI / 2; m.position.set(s * 0.18, 0.17, 0); head.add(m); }
+  } else if (role === 'mute') { // немой — полоска скотча на рту
+    box(0.15, 0.05, 0.03, std(0xb8bcc2), 0, 0.09, 0.165, head); mouth.visible = false;
+  } else if (role === 'defuser' && gl === 'gl_none') { // дальтоник — очки
+    box(0.3, 0.06, 0.04, std(0x2a6fdb, { metalness: 0.5, roughness: 0.2 }), 0, 0.2, 0.15, head);
+  }
+  g.add(head);
+  // руки: шарнир в плече, рука «висит» вдоль -Y и поворачивается по X
+  const arms = [];
+  for (const s of [-1, 1]) {
+    const arm = new THREE.Group(); arm.position.set(s * 0.36, 0.7, 0.02);
+    box(0.14, 0.6, 0.14, navy, 0, -0.3, 0, arm);
+    box(0.13, 0.13, 0.13, skin, 0, -0.66, 0, arm);
+    arm.rotation.x = -1.0;
+    g.add(arm); arms.push(arm);
+  }
+  // пальцы на «показывающей» руке (cop's right = arms[0], локальный -x)
+  const fingers = [];
+  for (let i = 0; i < 3; i++) {
+    const f = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.16, 8), skin);
+    f.position.set((i - 1) * 0.045, -0.78, 0); f.visible = false; arms[0].add(f); fingers.push(f);
+  }
+  const tag = nameSprite(nick); tag.position.set(0, 1.55, 0); g.add(tag);
+  g.scale.setScalar(COP_SCALE);
+  return { group: g, head, arms, fingers, mouth, ty: 0, tx: 0, yaw: 0, pitch: 0, talk: 0, speaking: false, arm: 0, armT: 0 };
+}
+
+export class PoliceStage extends DefuserStage {
+  constructor(container, { role, team, me, wires }) {
+    const isDef = role === 'defuser';
+    super(container, isDef ? wires : [0, 1, 2].map(() => ({ shade: '#8a8f96', symbol: 'circle' })));
+    this.role = role; this.meId = me;
+    this.cops = new Map();
+    this.look = { yaw: 0, pitch: 0 };
+    this.lookDirty = false;
+
+    for (const p of team) {
+      if (p.id === me) continue; // себя изнутри не видно
+      const seat = SEATS[p.role];
+      const cop = makeCop(p.role, p.nick, p.cos);
+      cop.group.position.set(seat.pos[0], SEAT_Y, seat.pos[1]);
+      // лицом к столу: θ = atan2(Dx, Dz), D — направление к центру стола
+      cop.baseYaw = Math.atan2(-seat.pos[0], 0.4 - seat.pos[1]);
+      cop.group.rotation.y = cop.baseYaw;
+      this.world.add(cop.group);
+      this.cops.set(p.id, cop);
+      if (p.role === 'mute') this.muteCop = cop;
+    }
+    // «своё» место: только для не-дальтоника это камера из-за стола; бомба скрыта брезентом
+    if (!isDef) {
+      this.controls.dispose();
+      this.controls = { update() {}, dispose() {}, target: new THREE.Vector3(0, 0, 0.4) };
+      this.cutDone = true; // клики по проводам не нужны
+      this.bomb.group.visible = false;
+      this.tarp = new THREE.Mesh(new THREE.BoxGeometry(2.7, 1.6, 1.3), std(0x3b4a3a, { roughness: 1 }));
+      this.tarp.position.set(0, -0.5, 0.1); this.tarp.castShadow = true;
+      this.world.add(this.tarp);
+      const s = SEATS[role];
+      this.camera.position.set(s.pos[0] * 0.9, -0.45, s.pos[1] + 0.1);
+      this.camera.fov = 50; this.camera.updateProjectionMatrix();
+      this.camera.lookAt(0, -0.35, 0.4);
+      this.baseQ = this.camera.quaternion.clone();
+      this.maxYaw = 1.75; this.maxPitch = 0.55;
+      this.onResize = () => {};
+      this.setupLook();
+    }
+    this.shadowDirty = 6;
+  }
+
+  setupLook() {
+    const el = this.renderer.domElement;
+    let drag = null;
+    el.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY }; el.setPointerCapture?.(e.pointerId); });
+    el.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const k = 0.005;
+      this.look.yaw = Math.max(-this.maxYaw, Math.min(this.maxYaw, this.look.yaw + (e.clientX - drag.x) * k));
+      this.look.pitch = Math.max(-this.maxPitch, Math.min(this.maxPitch, this.look.pitch + (e.clientY - drag.y) * k));
+      drag = { x: e.clientX, y: e.clientY };
+      this.lookDirty = true;
+    });
+    const up = () => { drag = null; };
+    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  }
+
+  /** Текущий поворот камеры игрока относительно «взгляда на стол» — уходит на сервер. */
+  getLook() {
+    if (this.role === 'defuser') {
+      const az = this.controls.getAzimuthalAngle?.() ?? 0;
+      const pol = this.controls.getPolarAngle?.() ?? Math.PI / 2;
+      return { yaw: az, pitch: Math.PI / 2 - pol };
+    }
+    return { yaw: this.look.yaw, pitch: this.look.pitch };
+  }
+
+  needShadow(f) { return (this.role === 'defuser' && this.cutDone) || f < 4 || f % 5 === 0; }
+
+  setRemoteLook(id, yaw, pitch) { const c = this.cops.get(id); if (c) { c.ty = yaw; c.tx = pitch; } }
+  setSpeaking(id, on) { const c = this.cops.get(id); if (c) c.speaking = !!on; }
+  /** Жест немого: pos -1 — рука опущена, 0..2 — столько пальцев (+1). */
+  setGesture(pos) {
+    this.gesture = pos;
+    const c = this.muteCop; if (!c) return;
+    c.armT = pos >= 0 ? -2.9 : -1.0;
+    c.fingers.forEach((f, i) => { f.visible = pos >= 0 && i <= pos; });
+  }
+
+  update(dt, t) {
+    if (this.role !== 'defuser') {
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(this.look.pitch, this.look.yaw, 0, 'YXZ'));
+      this.camera.quaternion.copy(this.baseQ).multiply(q);
+    }
+    for (const c of this.cops.values()) {
+      const k = 1 - Math.exp(-dt * 10);
+      c.yaw += (c.ty - c.yaw) * k; c.pitch += (c.tx - c.pitch) * k;
+      c.head.rotation.y = c.yaw;
+      c.head.rotation.x = -c.pitch;
+      c.arm += (c.armT - c.arm) * k;
+      c.arms[0].rotation.x = c.arm;
+      c.talk = c.speaking ? 0.5 + 0.5 * Math.sin(t * 18) : 0;
+      c.mouth.scale.y = 1 + c.talk * 3;
+      c.group.position.y = SEAT_Y + (c.speaking ? Math.abs(Math.sin(t * 9)) * 0.012 : 0);
+    }
+    super.update(dt, t);
+  }
+
+  playResult(outcome, index) {
+    if (this.tarp) { this.tarp.visible = false; this.bomb.group.visible = true; }
+    this.cutDone = false; // super выставит сам
+    super.playResult(outcome, index);
+  }
+}
+
+// ═════════════════════════ СЮЖЕТНЫЙ РЕЖИМ ═════════════════════════
+// Звук без файлов: всё синтезируется на лету (WebAudio).
+class SoundBed {
+  constructor() {
+    this.ctx = null; this.nodes = [];
+  }
+  ensure() {
+    if (!this.ctx) { try { this.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch { return null; } }
+    this.ctx.resume?.();
+    return this.ctx;
+  }
+  tone(freq, dur = 0.12, type = 'sine', vol = 0.1) {
+    const c = this.ensure(); if (!c) return;
+    const o = c.createOscillator(), g = c.createGain();
+    o.type = type; o.frequency.value = freq;
+    const t = c.currentTime;
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(c.destination); o.start(t); o.stop(t + dur + 0.02);
+  }
+  /** Фоновый шум (ветер/дождь). */
+  noise(freq = 600, vol = 0.04) {
+    const c = this.ensure(); if (!c) return null;
+    const len = c.sampleRate * 2, buf = c.createBuffer(1, len, c.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    const src = c.createBufferSource(); src.buffer = buf; src.loop = true;
+    const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = freq;
+    const g = c.createGain(); g.gain.value = vol;
+    src.connect(f).connect(g).connect(c.destination); src.start();
+    this.nodes.push(src);
+    return { f, g };
+  }
+  /** Непрерывный генератор (мотор, сирена). */
+  osc(type = 'sawtooth', freq = 60, vol = 0.03, lp = 400) {
+    const c = this.ensure(); if (!c) return null;
+    const o = c.createOscillator(), f = c.createBiquadFilter(), g = c.createGain();
+    o.type = type; o.frequency.value = freq; f.type = 'lowpass'; f.frequency.value = lp; g.gain.value = vol;
+    o.connect(f).connect(g).connect(c.destination); o.start();
+    this.nodes.push(o);
+    return { o, f, g };
+  }
+  dispose() { for (const n of this.nodes) { try { n.stop(); } catch { /* ok */ } } this.nodes = []; try { this.ctx?.close(); } catch { /* ok */ } this.ctx = null; }
+}
+
+const gY = (x, z) => 0.5 * Math.sin(x * 0.09 + 1.3) * Math.cos(z * 0.07) + 0.22 * Math.sin(x * 0.21 + z * 0.17);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// ───────────── поле с металлоискателем (от первого лица) ─────────────
+export class DigStage extends Stage {
+  constructor(container, { field, range = 2.2, digTime = 1.6, discriminate = false, probe = false, pos = null }) {
+    super(container, { bloom: 0.18 });
+    this.field = field; this.range = range; this.digTime = digTime; this.discriminate = discriminate; this.probe = probe;
+    this.onFind = null;
+    this.px = pos?.x ?? 0; this.pz = pos?.z ?? 31;
+    this.yaw = pos?.yaw ?? Math.PI; this.pitch = 0;
+    this.keys = new Set(); this.joy = { id: null, x0: 0, y0: 0, vx: 0, vy: 0 }; this.lookPtr = { id: null, x: 0, y: 0 };
+    this.sweepT = 0; this.bob = 0; this.digging = null; this.nextBeep = 0; this.signal = { strength: 0, item: null }; this.holes = []; this.reveals = [];
+    this.sound = new SoundBed();
+    this.camera.fov = 72; this.camera.rotation.order = 'YXZ'; this.camera.near = 0.05; this.camera.updateProjectionMatrix();
+    this.scene.add(this.camera);
+
+    const sky = 0x8e969d;
+    this.scene.background = new THREE.Color(sky);
+    this.scene.fog = new THREE.Fog(sky, 14, 62);
+    this.scene.environmentIntensity = 0.25;
+    this.world.add(new THREE.HemisphereLight(0xd0d7de, 0x3b3a34, 1.0));
+    this.sun = new THREE.DirectionalLight(0xfff1dc, 1.35);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(1024, 1024); this.sun.shadow.bias = -0.0006; this.sun.shadow.normalBias = 0.04;
+    const sc = this.sun.shadow.camera; sc.left = -16; sc.right = 16; sc.top = 16; sc.bottom = -16; sc.near = 1; sc.far = 60;
+    this.world.add(this.sun, this.sun.target);
+    this.shadowLights.push(this.sun);
+
+    this.buildTerrain();
+    this.buildProps();
+    this.buildDetector();
+    this.bindInput();
+    this.windN = this.sound.noise(500, 0.035);
+  }
+
+  buildTerrain() {
+    const S = FIELD_SIZE + 70;
+    const geo = new THREE.PlaneGeometry(S, S, 110, 110);
+    geo.rotateX(-Math.PI / 2);
+    const p = geo.attributes.position;
+    for (let i = 0; i < p.count; i++) p.setY(i, gY(p.getX(i), p.getZ(i)));
+    geo.computeVertexNormals();
+    const tex = noiseTex(512, '#55514a', 38, [26, 26]);
+    const ground = new THREE.Mesh(geo, std(0xffffff, { map: tex, bumpMap: tex, bumpScale: 1.4, roughness: 1, metalness: 0 }));
+    ground.receiveShadow = true;
+    this.world.add(ground);
+    // тропа от места старта
+    const path = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 14), std(0x3e3b35, { roughness: 1, metalness: 0 }));
+    path.rotation.x = -Math.PI / 2; path.position.set(0, gY(0, 36) + 0.03, 38);
+    this.world.add(path);
+  }
+
+  buildProps() {
+    const f = this.field;
+    this.colliders = [];
+    const rockMat = std(0x6b6e72, { roughness: 0.95, metalness: 0 });
+    for (const r of f.rocks) {
+      const m = new THREE.Mesh(new THREE.DodecahedronGeometry(r.s, 0), rockMat);
+      m.position.set(r.x, gY(r.x, r.z) + r.s * 0.35, r.z); m.rotation.set(r.x, r.z, 0); m.scale.y = 0.65;
+      m.castShadow = true; m.receiveShadow = true; this.world.add(m);
+      this.colliders.push({ x: r.x, z: r.z, r: r.s * 0.8 });
+    }
+    const bark = std(0x2b2723, { roughness: 1, metalness: 0 });
+    for (const t of f.trees) {
+      const g = new THREE.Group();
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.1 * t.s, 0.22 * t.s, 4.2 * t.s, 7), bark);
+      trunk.position.y = 2.1 * t.s; trunk.castShadow = true; g.add(trunk);
+      for (let i = 0; i < 4; i++) {
+        const b = new THREE.Mesh(new THREE.CylinderGeometry(0.03 * t.s, 0.07 * t.s, 1.8 * t.s, 5), bark);
+        const a = i * 1.7 + t.x;
+        b.position.set(Math.cos(a) * 0.55 * t.s, (2.8 + i * 0.35) * t.s, Math.sin(a) * 0.55 * t.s);
+        b.rotation.set(Math.sin(a) * 0.9, 0, -Math.cos(a) * 0.9); b.castShadow = true; g.add(b);
+      }
+      g.position.set(t.x, gY(t.x, t.z), t.z);
+      this.world.add(g);
+      this.colliders.push({ x: t.x, z: t.z, r: 0.5 * t.s });
+    }
+    // сухая трава: инстансы тонких конусов
+    const N = 900;
+    const blade = new THREE.InstancedMesh(new THREE.ConeGeometry(0.035, 0.5, 4), std(0x6e6a4f, { roughness: 1, metalness: 0 }), N);
+    const d = new THREE.Object3D();
+    for (let i = 0; i < N; i++) {
+      const x = (Math.random() - 0.5) * (FIELD_SIZE + 20), z = (Math.random() - 0.5) * (FIELD_SIZE + 20);
+      d.position.set(x, gY(x, z) + 0.2, z); d.rotation.set((Math.random() - 0.5) * 0.4, Math.random() * 6, (Math.random() - 0.5) * 0.4);
+      d.scale.setScalar(0.6 + Math.random() * 0.9); d.updateMatrix(); blade.setMatrixAt(i, d.matrix);
+    }
+    this.world.add(blade);
+    // ограждение с лентой по периметру
+    const half = FIELD_SIZE / 2;
+    const postMat = std(0x34383d, { metalness: 0.7, roughness: 0.5 });
+    const tape = std(0xd8b21d, { roughness: 0.8, metalness: 0, side: THREE.DoubleSide });
+    const posts = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.05, 0.05, 1.4, 6), postMat, 4 * 20);
+    let k = 0;
+    for (let side = 0; side < 4; side++) {
+      for (let i = 0; i < 20; i++) {
+        const u = -half + (i / 19) * FIELD_SIZE;
+        const x = side < 2 ? u : (side === 2 ? -half : half), z = side < 2 ? (side === 0 ? -half : half) : u;
+        d.position.set(x, gY(x, z) + 0.7, z); d.rotation.set(0, 0, 0); d.scale.setScalar(1); d.updateMatrix(); posts.setMatrixAt(k++, d.matrix);
+      }
+    }
+    this.world.add(posts);
+    for (const [x, z, w, ry] of [[0, -half, FIELD_SIZE, 0], [0, half, FIELD_SIZE, 0], [-half, 0, FIELD_SIZE, Math.PI / 2], [half, 0, FIELD_SIZE, Math.PI / 2]]) {
+      const t = new THREE.Mesh(new THREE.PlaneGeometry(w, 0.18), tape);
+      t.position.set(x, gY(x, z) + 1.15, z); t.rotation.y = ry; this.world.add(t);
+    }
+    // знак «Опасно: сапёрные работы»
+    const [c, x] = makeCanvas(256, 160);
+    x.fillStyle = '#d8b21d'; x.fillRect(0, 0, 256, 160); x.fillStyle = '#111'; x.font = 'bold 34px sans-serif'; x.textAlign = 'center';
+    x.fillText('ОПАСНО', 128, 62); x.font = 'bold 24px sans-serif'; x.fillText('САПЁРНЫЕ РАБОТЫ', 128, 105);
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.94), new THREE.MeshStandardMaterial({ map: canvasTex(c), roughness: 0.6 }));
+    sign.position.set(0, gY(0, half) + 1.6, half - 0.2); sign.rotation.y = Math.PI; this.world.add(sign);
+    // линии электропередач на горизонте
+    for (let i = -3; i <= 3; i++) {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 9, 6), bark);
+      pole.position.set(i * 24, 4.5 + gY(i * 24, -58), -58); this.world.add(pole);
+    }
+  }
+
+  buildDetector() {
+    const g = new THREE.Group();
+    g.position.set(0.26, -0.4, -0.3);
+    const metal = std(0x23272c, { metalness: 0.8, roughness: 0.35 });
+    const yellow = std(0xd1a21a, { metalness: 0.3, roughness: 0.5 });
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1.15, 8), metal);
+    shaft.rotation.x = Math.PI / 2; shaft.position.z = -0.55; g.add(shaft);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.22), yellow); grip.position.set(0, 0.02, 0.05); g.add(grip);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.05, 0.3), metal); arm.position.set(0, 0.07, 0.18); g.add(arm);
+    const box = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.07, 0.14), yellow); box.position.set(0, 0.08, -0.12); g.add(box);
+    this.led = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.01, 0.03), new THREE.MeshBasicMaterial({ color: 0x00ff66, toneMapped: false }));
+    this.led.position.set(0, 0.12, -0.12); g.add(this.led);
+    const coil = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.025, 28), metal);
+    coil.position.set(0, -0.06, -1.15); g.add(coil);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.012, 6, 28), yellow); ring.rotation.x = Math.PI / 2; ring.position.set(0, -0.045, -1.15); g.add(ring);
+    g.rotation.x = -0.28;
+    this.detector = g;
+    this.camera.add(g);
+    // рука с перчаткой
+    const hand = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.09, 0.12), std(0x1a1d20, { roughness: 0.9 }));
+    hand.position.set(0, 0.03, 0.06); g.add(hand);
+  }
+
+  bindInput() {
+    const el = this.renderer.domElement;
+    this._kd = (e) => {
+      if (e.target && /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+      const k = e.key.toLowerCase();
+      if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) { this.keys.add(k); e.preventDefault(); }
+      if (k === 'e' || k === ' ') { e.preventDefault(); this.startDig(); }
+    };
+    this._ku = (e) => this.keys.delete(e.key.toLowerCase());
+    addEventListener('keydown', this._kd); addEventListener('keyup', this._ku);
+    el.addEventListener('pointerdown', (e) => {
+      el.setPointerCapture?.(e.pointerId);
+      const r = el.getBoundingClientRect();
+      const rx = (e.clientX - r.left) / r.width, ry = (e.clientY - r.top) / r.height;
+      if (e.pointerType !== 'mouse' && rx < 0.4 && ry > 0.3 && this.joy.id === null) this.joy = { id: e.pointerId, x0: e.clientX, y0: e.clientY, vx: 0, vy: 0 };
+      else if (this.lookPtr.id === null) this.lookPtr = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (e.pointerId === this.joy.id) {
+        const dx = e.clientX - this.joy.x0, dy = e.clientY - this.joy.y0, L = Math.hypot(dx, dy) || 1, m = Math.min(L, 56) / 56;
+        this.joy.vx = (dx / L) * m; this.joy.vy = (dy / L) * m;
+      } else if (e.pointerId === this.lookPtr.id) {
+        this.yaw -= (e.clientX - this.lookPtr.x) * 0.0048;
+        this.pitch = clamp(this.pitch - (e.clientY - this.lookPtr.y) * 0.0038, -1.0, 0.9);
+        this.lookPtr.x = e.clientX; this.lookPtr.y = e.clientY;
+      }
+    });
+    const end = (e) => {
+      if (e.pointerId === this.joy.id) this.joy = { id: null, x0: 0, y0: 0, vx: 0, vy: 0 };
+      if (e.pointerId === this.lookPtr.id) this.lookPtr = { id: null, x: 0, y: 0 };
+    };
+    el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+  }
+
+  coilPos() {
+    const a = Math.sin(this.sweepT) * 0.35;
+    const fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw), rx = Math.cos(this.yaw), rz = -Math.sin(this.yaw);
+    const fw = 1.25 * Math.cos(a), sd = -1.25 * Math.sin(a);
+    return { x: this.px + fx * fw + rx * sd, z: this.pz + fz * fw + rz * sd, a };
+  }
+
+  /** Копать там, где сейчас катушка. */
+  startDig() {
+    if (this.digging || this.disposed) return false;
+    const c = this.coilPos();
+    this.digging = { x: c.x, z: c.z, t: 0, burst: 0 };
+    this.sound.tone(180, 0.2, 'triangle', 0.08);
+    return true;
+  }
+
+  finishDig() {
+    const d = this.digging; this.digging = null;
+    let best = null, bd = 1.05;
+    for (const o of this.field.items) { if (o.found) continue; const dist = Math.hypot(o.x - d.x, o.z - d.z); if (dist < bd) { bd = dist; best = o; } }
+    const y = gY(d.x, d.z);
+    const hole = new THREE.Mesh(new THREE.CircleGeometry(0.42, 14), new THREE.MeshBasicMaterial({ color: 0x14110e }));
+    hole.rotation.x = -Math.PI / 2; hole.position.set(d.x, y + 0.025, d.z); this.world.add(hole);
+    const mound = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.5, 0.16, 9), std(0x3b2f24, { roughness: 1, metalness: 0 }));
+    mound.position.set(d.x + 0.55, y + 0.06, d.z + 0.2); mound.castShadow = true; this.world.add(mound);
+    this.holes.push(hole, mound);
+    this.burst(new THREE.Vector3(d.x, y + 0.2, d.z), { count: 50, speed: 2.4, size: 0.07, color: 0x6a5a48, life: 1.0, gravity: 8 });
+    if (best) {
+      best.found = true;
+      this.spawnReveal(best, d.x, d.z, y);
+      this.sound.tone(best.type === 'coin' ? 1500 : best.type === 'bomb' ? 120 : 300, 0.4, best.type === 'coin' ? 'sine' : 'square', 0.1);
+      this.onFind?.(best);
+    } else { this.sound.tone(150, 0.2, 'sine', 0.05); this.onFind?.({ type: 'empty' }); }
+  }
+
+  spawnReveal(it, x, z, y) {
+    let m;
+    if (it.type === 'coin') {
+      m = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.02, 20), std(0xf2c230, { metalness: 1, roughness: 0.25 }));
+      m.position.set(x, y + 0.2, z);
+      this.reveals.push({ m, vy: 3.2, y0: y + 0.03, spin: 6, life: 3.2 });
+    } else if (it.type === 'junk') {
+      m = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.2, 10), std(0x7a4a2c, { metalness: 0.6, roughness: 0.9 }));
+      m.rotation.z = Math.PI / 2; m.position.set(x, y + 0.12, z);
+      this.reveals.push({ m, vy: 2, y0: y + 0.1, spin: 2, life: 4 });
+    } else {
+      m = new THREE.Group();
+      const crate = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.36, 0.55), std(0x4b5a37, { roughness: 0.8, metalness: 0.2 }));
+      const lid = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.04, 0.57), std(0x2c3520, { roughness: 0.8 }));
+      lid.position.y = 0.2;
+      const disp = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.02, 0.1), new THREE.MeshBasicMaterial({ color: 0xff3b2f, toneMapped: false }));
+      disp.position.set(0, 0.23, 0);
+      const wire = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.6, 5), std(0xc43b3b)); wire.rotation.z = Math.PI / 2; wire.position.set(0, 0.22, 0.2);
+      m.add(crate, lid, disp, wire); m.position.set(x, y + 0.2, z); m.rotation.y = Math.random() * 3;
+      m.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+      this.reveals.push({ m, vy: 0, y0: y + 0.18, spin: 0, life: Infinity });
+    }
+    m.traverse?.((o) => { if (o.isMesh) o.castShadow = true; });
+    this.world.add(m);
+  }
+
+  needShadow(f) { return f % 3 === 0; }
+
+  update(dt, t) {
+    // движение
+    let mx = 0, mz = 0;
+    if (this.keys.has('w') || this.keys.has('arrowup')) mz += 1;
+    if (this.keys.has('s') || this.keys.has('arrowdown')) mz -= 1;
+    if (this.keys.has('d')) mx += 1;
+    if (this.keys.has('a')) mx -= 1;
+    if (this.keys.has('arrowleft')) this.yaw += dt * 1.8;
+    if (this.keys.has('arrowright')) this.yaw -= dt * 1.8;
+    mx += this.joy.vx; mz -= this.joy.vy;
+    const L = Math.hypot(mx, mz); if (L > 1) { mx /= L; mz /= L; }
+    const speed = this.digging ? 0 : 3.1;
+    const fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw), rx = Math.cos(this.yaw), rz = -Math.sin(this.yaw);
+    let nx = this.px + (fx * mz + rx * mx) * speed * dt, nz = this.pz + (fz * mz + rz * mx) * speed * dt;
+    const lim = FIELD_SIZE / 2 - 1.2;
+    nx = clamp(nx, -lim, lim); nz = clamp(nz, -lim, lim + 8);
+    for (const c of this.colliders) {
+      const dx = nx - c.x, dz = nz - c.z, d = Math.hypot(dx, dz), R = c.r + 0.35;
+      if (d < R && d > 0.0001) { nx = c.x + (dx / d) * R; nz = c.z + (dz / d) * R; }
+    }
+    const moved = Math.hypot(nx - this.px, nz - this.pz);
+    this.px = nx; this.pz = nz;
+    this.bob += moved * 2.6;
+    this.sweepT += dt * (this.digging ? 0 : 1.9);
+
+    // камера
+    const eye = gY(this.px, this.pz) + 1.68 + Math.sin(this.bob) * 0.035 * Math.min(1, moved / (3.1 * dt + 1e-6));
+    this.camera.position.set(this.px, eye, this.pz);
+    this.camera.rotation.set(this.pitch - (this.digging ? 0.35 : 0), this.yaw, 0);
+    this.detector.rotation.y = this.digging ? 0 : Math.sin(this.sweepT) * 0.35;
+    this.detector.rotation.x = -0.28 - (this.digging ? 0.5 : 0);
+    this.sun.position.set(this.px + 12, 22, this.pz + 8); this.sun.target.position.set(this.px, 0, this.pz);
+
+    // сигнал металлоискателя
+    const c = this.coilPos();
+    let best = null, bs = 0;
+    for (const o of this.field.items) {
+      if (o.found) continue;
+      const r = this.range * (o.type === 'bomb' ? 1.5 : o.type === 'coin' ? 0.85 : 1);
+      const d = Math.hypot(o.x - c.x, o.z - c.z);
+      if (d < r) { const s = Math.pow(1 - d / r, 1.3); if (s > bs) { bs = s; best = o; } }
+    }
+    this.signal = { strength: bs, item: this.probe ? best : null, type: best?.type || null };
+    this.led.material.color.setHex(bs > 0.6 ? 0xff3b2f : bs > 0.05 ? 0xffb020 : 0x00ff66);
+    if (bs > 0.03 && !this.digging) {
+      this.nextBeep -= dt;
+      if (this.nextBeep <= 0) {
+        this.nextBeep = 0.9 - bs * 0.78;
+        const isCoin = best.type === 'coin';
+        const tone = this.discriminate ? (isCoin ? 1700 : best.type === 'bomb' ? 140 : 360) : (isCoin ? 620 + bs * 300 : 200 + bs * 380);
+        this.sound.tone(tone, 0.1 + bs * 0.1, isCoin ? 'sine' : best.type === 'bomb' ? 'sawtooth' : 'square', 0.05 + bs * 0.09);
+      }
+    } else this.nextBeep = 0;
+
+    // копание
+    if (this.digging) {
+      const d = this.digging; d.t += dt; d.burst -= dt;
+      if (d.burst <= 0) { d.burst = 0.22; this.burst(new THREE.Vector3(d.x, gY(d.x, d.z) + 0.1, d.z), { count: 14, speed: 1.8, size: 0.06, color: 0x6a5a48, life: 0.7, gravity: 8 }); this.sound.tone(90 + Math.random() * 40, 0.1, 'triangle', 0.05); }
+      if (d.t >= this.digTime) this.finishDig();
+    }
+    // найденные предметы: подпрыгивают и лежат
+    for (let i = this.reveals.length - 1; i >= 0; i--) {
+      const r = this.reveals[i];
+      if (r.life !== Infinity) { r.life -= dt; if (r.life < 0) { this.world.remove(r.m); this.reveals.splice(i, 1); continue; } r.m.scale.setScalar(Math.min(1, r.life * 2)); }
+      r.vy -= 9.8 * dt; r.m.position.y += r.vy * dt;
+      if (r.m.position.y < r.y0) { r.m.position.y = r.y0; r.vy = Math.abs(r.vy) > 1 ? -r.vy * 0.4 : 0; }
+      r.m.rotation.y += r.spin * dt;
+    }
+    if (this.windN) this.windN.g.gain.value = 0.03 + 0.012 * Math.sin(t * 0.4);
+    this.updateFx(dt);
+  }
+
+  dispose() {
+    removeEventListener('keydown', this._kd); removeEventListener('keyup', this._ku);
+    this.sound.dispose();
+    super.dispose();
+  }
+}
+const FIELD_SIZE = 76;
+
+// ───────────── машина: вызовы по городу ─────────────
+function buildCar(bodyColor, police) {
+  const g = new THREE.Group();
+  const paint = std(bodyColor, { metalness: 0.65, roughness: 0.35 });
+  const body = new THREE.Mesh(new RoundedBoxGeometry(1.9, 0.62, 4.3, 3, 0.12), paint);
+  body.position.y = 0.62; body.castShadow = true; g.add(body);
+  const cabin = new THREE.Mesh(new RoundedBoxGeometry(1.6, 0.55, 2.1, 3, 0.15), std(0x0b0e12, { metalness: 0.9, roughness: 0.12 }));
+  cabin.position.set(0, 1.12, -0.2); cabin.castShadow = true; g.add(cabin);
+  const roof = new THREE.Mesh(new RoundedBoxGeometry(1.62, 0.06, 1.7, 2, 0.03), paint); roof.position.set(0, 1.42, -0.2); g.add(roof);
+  const wm = std(0x0e0f11, { roughness: 0.9, metalness: 0 });
+  const wheels = [];
+  for (const [x, z] of [[-0.9, 1.4], [0.9, 1.4], [-0.9, -1.4], [0.9, -1.4]]) {
+    const w = new THREE.Group();
+    const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.28, 16), wm); tire.rotation.z = Math.PI / 2; tire.castShadow = true;
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.3, 10), std(0xaab0b8, { metalness: 1, roughness: 0.3 })); rim.rotation.z = Math.PI / 2;
+    w.add(tire, rim); w.position.set(x, 0.38, z); g.add(w); wheels.push(w);
+  }
+  for (const s of [-1, 1]) {
+    const h = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.14, 0.05), new THREE.MeshBasicMaterial({ color: 0xfff4d0, toneMapped: false })); h.position.set(s * 0.65, 0.7, 2.16); g.add(h);
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.12, 0.05), new THREE.MeshBasicMaterial({ color: 0xc41818, toneMapped: false })); tl.position.set(s * 0.65, 0.72, -2.16); g.add(tl);
+  }
+  let lights = null;
+  if (police) {
+    const door = std(0xe8ecef, { metalness: 0.3, roughness: 0.5 });
+    for (const s of [-1, 1]) { const d = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.4, 2.2), door); d.position.set(s * 0.96, 0.62, -0.1); g.add(d); }
+    const red = new THREE.MeshBasicMaterial({ color: 0xff2a2a, toneMapped: false }), blue = new THREE.MeshBasicMaterial({ color: 0x2a5bff, toneMapped: false });
+    const lr = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.12, 0.2), red); lr.position.set(-0.35, 1.52, -0.2);
+    const lb = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.12, 0.2), blue); lb.position.set(0.35, 1.52, -0.2);
+    g.add(lr, lb);
+    const pr = new THREE.PointLight(0xff2020, 0, 16, 2); pr.position.set(-0.5, 2, -0.2);
+    const pb = new THREE.PointLight(0x2050ff, 0, 16, 2); pb.position.set(0.5, 2, -0.2);
+    g.add(pr, pb);
+    lights = { lr, lb, pr, pb, red, blue };
+  }
+  return { group: g, wheels, lights };
+}
+
+export class DriveStage extends Stage {
+  constructor(container, { city, start, speedMul = 1, calls = [], traffic = 8 }) {
+    super(container, { bloom: 0.4 });
+    this.city = city; this.speedMul = speedMul;
+    this.calls = calls.slice(); this.callIdx = 0;
+    this.onArrive = null; this.onCrash = null;
+    this.keys = new Set(); this.input = { steer: 0, gas: 0, brake: 0, hand: 0 };
+    this.car = { x: start[0] + 4, z: start[1], h: Math.PI / 2, vx: 0, vz: 0, steerVis: 0 };
+    this.crashes = 0; this.crashCool = 0; this.siren = true; this.speedKmh = 0;
+    this.cam = new THREE.Vector3(this.car.x - Math.sin(this.car.h) * 9, 4.4, this.car.z - Math.cos(this.car.h) * 9);
+    this.sound = new SoundBed();
+    this.camera.fov = 62; this.camera.near = 0.3; this.camera.far = 400; this.camera.updateProjectionMatrix();
+
+    const sky = 0x7a828a;
+    this.scene.background = new THREE.Color(sky); this.scene.fog = new THREE.Fog(sky, 50, 230);
+    this.scene.environmentIntensity = 0.35;
+    this.world.add(new THREE.HemisphereLight(0xc6ced6, 0x2e2f31, 0.9));
+    this.sun = new THREE.DirectionalLight(0xe9edf2, 1.1);
+    this.sun.castShadow = true; this.sun.shadow.mapSize.set(1024, 1024); this.sun.shadow.bias = -0.0005; this.sun.shadow.normalBias = 0.05;
+    const sc = this.sun.shadow.camera; sc.left = -45; sc.right = 45; sc.top = 45; sc.bottom = -45; sc.near = 1; sc.far = 160;
+    this.world.add(this.sun, this.sun.target); this.shadowLights.push(this.sun);
+
+    this.buildCity();
+    const pc = buildCar(0x1a2030, true);
+    this.carMesh = pc; this.world.add(pc.group);
+    this.ai = [];
+    const r = (n) => Math.floor(Math.random() * n);
+    const cols = [0x8d9296, 0x5a6068, 0xb5b9bd, 0x3a3f46, 0x6b5a4a, 0x7a2f2f];
+    const { pitch, n } = CITY_C;
+    for (let i = 0; i < traffic; i++) {
+      const horiz = i % 2 === 0, line = 1 + r(n - 1), dir = Math.random() < 0.5 ? 1 : -1;
+      const m = buildCar(cols[r(cols.length)], false); this.world.add(m.group);
+      this.ai.push({ m, horiz, line: line * pitch + (dir > 0 ? 3.2 : -3.2), dir, pos: Math.random() * n * pitch, speed: 7 + Math.random() * 3 });
+    }
+    // цель вызова
+    this.marker = new THREE.Group();
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 4.5, 60, 24, 1, true), new THREE.MeshBasicMaterial({ color: 0xffb020, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+    beam.position.y = 30;
+    const ring = new THREE.Mesh(new THREE.RingGeometry(7, 8.2, 40), new THREE.MeshBasicMaterial({ color: 0xffb020, transparent: true, opacity: 0.8, side: THREE.DoubleSide, toneMapped: false }));
+    ring.rotation.x = -Math.PI / 2; ring.position.y = 0.1;
+    this.marker.add(beam, ring); this.world.add(this.marker);
+    this.setDestination();
+    // дождь
+    const RN = 260;
+    this.rain = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(RN * 6), 3)), new THREE.LineBasicMaterial({ color: 0xb8c4d0, transparent: true, opacity: 0.35 }));
+    this.rain.frustumCulled = false; this.rainN = RN; this.rainP = [];
+    for (let i = 0; i < RN; i++) this.rainP.push([(Math.random() - 0.5) * 60, Math.random() * 25, (Math.random() - 0.5) * 60]);
+    this.scene.add(this.rain);
+
+    this._kd = (e) => {
+      if (e.target && /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+      const k = e.key.toLowerCase();
+      if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) { this.keys.add(k); e.preventDefault(); }
+      if (k === 'f') this.siren = !this.siren;
+    };
+    this._ku = (e) => this.keys.delete(e.key.toLowerCase());
+    addEventListener('keydown', this._kd); addEventListener('keyup', this._ku);
+    this.engine = this.sound.osc('sawtooth', 50, 0.05, 380);
+    this.sirenOsc = this.sound.osc('triangle', 700, 0.018, 2500);
+    this.rainN2 = this.sound.noise(2400, 0.02);
+  }
+
+  buildCity() {
+    const { pitch, road, n } = CITY_C;
+    const size = n * pitch;
+    // тротуар/бетон под городом
+    const base = noiseTex(512, '#4a4d50', 26, [24, 24]);
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(size + 400, size + 400), std(0xffffff, { map: base, roughness: 0.95, metalness: 0 }));
+    ground.rotation.x = -Math.PI / 2; ground.position.set(size / 2, -0.02, size / 2); ground.receiveShadow = true; this.world.add(ground);
+    // дорожная текстура: асфальт + пунктир
+    const [c, x] = makeCanvas(256, 256);
+    x.fillStyle = '#27292c'; x.fillRect(0, 0, 256, 256);
+    const img = x.getImageData(0, 0, 256, 256);
+    for (let i = 0; i < img.data.length; i += 4) { const nn = (Math.random() - 0.5) * 22; img.data[i] += nn; img.data[i + 1] += nn; img.data[i + 2] += nn; }
+    x.putImageData(img, 0, 0);
+    x.fillStyle = '#c8c4a8'; for (let k = 0; k < 2; k++) x.fillRect(122, k * 128 + 20, 12, 70);
+    x.fillStyle = '#5b5f63'; x.fillRect(6, 0, 3, 256); x.fillRect(247, 0, 3, 256);
+    const rt = canvasTex(c); rt.wrapS = rt.wrapT = THREE.RepeatWrapping; rt.repeat.set(1, (size + road) / 24);
+    const rm = std(0xffffff, { map: rt, roughness: 0.55, metalness: 0.15 }); // мокрый асфальт: чуть блестит
+    for (let i = 0; i <= n; i++) {
+      const v = new THREE.Mesh(new THREE.PlaneGeometry(road, size + road), rm);
+      v.rotation.x = -Math.PI / 2; v.position.set(i * pitch, 0.02, size / 2); v.receiveShadow = true; this.world.add(v);
+      const rt2 = rt.clone(); rt2.needsUpdate = true; rt2.wrapS = rt2.wrapT = THREE.RepeatWrapping; rt2.repeat.set(1, (size + road) / 24);
+      const hm = std(0xffffff, { map: rt2, roughness: 0.55, metalness: 0.15 });
+      const hz = new THREE.Mesh(new THREE.PlaneGeometry(road, size + road), hm);
+      hz.rotation.set(-Math.PI / 2, 0, Math.PI / 2); hz.position.set(size / 2, 0.03, i * pitch); hz.receiveShadow = true; this.world.add(hz);
+    }
+    // здания с окнами (UV подгоняются под размеры)
+    const [wc, wx] = makeCanvas(128, 128);
+    wx.fillStyle = '#6d7277'; wx.fillRect(0, 0, 128, 128);
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { wx.fillStyle = Math.random() < 0.28 ? '#d7c283' : '#2a2f36'; wx.fillRect(i * 32 + 6, j * 32 + 8, 20, 18); }
+    const wt = canvasTex(wc); wt.wrapS = wt.wrapT = THREE.RepeatWrapping;
+    const tints = [0xb9bec4, 0xa3a8ad, 0x9aa1a8, 0xc4c0b8];
+    for (const b of this.city.buildings) {
+      const geo = new THREE.BoxGeometry(b.w, b.h, b.d);
+      const uv = geo.attributes.uv;
+      for (let i = 0; i < uv.count; i++) {
+        const face = Math.floor(i / 4);
+        if (face < 4) { const ww = face < 2 ? b.d : b.w; uv.setXY(i, uv.getX(i) * ww / 8, uv.getY(i) * b.h / 8); }
+      }
+      const m = new THREE.Mesh(geo, std(tints[Math.floor((b.x * 7 + b.z * 3) % 4 + 4) % 4], { map: wt, roughness: 0.85, metalness: 0.05 }));
+      m.position.set(b.x, b.h / 2, b.z); m.castShadow = true; m.receiveShadow = true; this.world.add(m);
+    }
+    // фонари вдоль главных улиц
+    const lampGeo = new THREE.CylinderGeometry(0.08, 0.1, 7, 6), bulbGeo = new THREE.SphereGeometry(0.22, 8, 6);
+    const poles = new THREE.InstancedMesh(lampGeo, std(0x2a2d31, { metalness: 0.7, roughness: 0.5 }), (n + 1) * 8);
+    const bulbs = new THREE.InstancedMesh(bulbGeo, new THREE.MeshBasicMaterial({ color: 0xfff0c8, toneMapped: false }), (n + 1) * 8);
+    const d = new THREE.Object3D(); let k = 0;
+    for (let i = 0; i <= n; i++) for (let j = 0; j < 8; j++) {
+      const z = (j / 8) * size + 10;
+      d.position.set(i * pitch + road / 2 + 0.6, 3.5, z); d.updateMatrix(); poles.setMatrixAt(k, d.matrix);
+      d.position.y = 7.1; d.updateMatrix(); bulbs.setMatrixAt(k++, d.matrix);
+    }
+    this.world.add(poles, bulbs);
+  }
+
+  setDestination() {
+    const c = this.calls[this.callIdx];
+    this.marker.visible = !!c;
+    if (c) this.marker.position.set(c[0], 0, c[1]);
+  }
+  get dest() { return this.calls[this.callIdx] || null; }
+
+  /** Данные для мини-карты. */
+  getMap() { return { car: this.car, dest: this.dest, size: CITY_C.n * CITY_C.pitch }; }
+
+  collide(dt) {
+    const car = this.car;
+    const R = 1.25;
+    for (const b of this.city.buildings) {
+      if (Math.abs(car.x - b.x) > b.w / 2 + 6 || Math.abs(car.z - b.z) > b.d / 2 + 6) continue;
+      const cx = clamp(car.x, b.x - b.w / 2, b.x + b.w / 2), cz = clamp(car.z, b.z - b.d / 2, b.z + b.d / 2);
+      let dx = car.x - cx, dz = car.z - cz, d = Math.hypot(dx, dz);
+      if (d < R) {
+        if (d < 1e-4) { dx = 1; dz = 0; d = 1; }
+        const nx = dx / d, nz = dz / d;
+        car.x = cx + nx * R; car.z = cz + nz * R;
+        const vn = car.vx * nx + car.vz * nz;
+        if (vn < 0) { car.vx -= (1.25) * vn * nx; car.vz -= 1.25 * vn * nz; car.vx *= 0.85; car.vz *= 0.85; this.crash(Math.abs(vn)); }
+      }
+    }
+    for (const a of this.ai) {
+      const ax = a.horiz ? a.pos : a.line, az = a.horiz ? a.line : a.pos;
+      const dx = car.x - ax, dz = car.z - az, d = Math.hypot(dx, dz);
+      if (d < 2.6 && d > 1e-4) {
+        const nx = dx / d, nz = dz / d;
+        car.x += nx * (2.6 - d); car.z += nz * (2.6 - d);
+        const vn = car.vx * nx + car.vz * nz;
+        if (vn < 0) { car.vx -= 1.2 * vn * nx; car.vz -= 1.2 * vn * nz; car.vx *= 0.7; car.vz *= 0.7; this.crash(Math.abs(vn)); }
+      }
+    }
+    const lim = CITY_C.n * CITY_C.pitch + 12;
+    car.x = clamp(car.x, -12, lim); car.z = clamp(car.z, -12, lim);
+  }
+  crash(power) {
+    if (this.crashCool > 0 || power < 2) return;
+    this.crashCool = 0.6; this.crashes += 1; this.shake = Math.min(1.2, power / 12);
+    this.sound.tone(70, 0.3, 'sawtooth', 0.15); this.sound.tone(160, 0.12, 'square', 0.08);
+    this.burst(new THREE.Vector3(this.car.x, 0.8, this.car.z), { count: 30, speed: 4, size: 0.1, color: 0xffd9a0, life: 0.6, gravity: 8 });
+    this.onCrash?.(this.crashes);
+  }
+
+  update(dt, t) {
+    const car = this.car, k = this.keys;
+    const steer = clamp(this.input.steer + ((k.has('a') || k.has('arrowleft')) ? 1 : 0) - ((k.has('d') || k.has('arrowright')) ? 1 : 0), -1, 1);
+    const gas = clamp(this.input.gas + ((k.has('w') || k.has('arrowup')) ? 1 : 0), 0, 1);
+    const brake = clamp(this.input.brake + ((k.has('s') || k.has('arrowdown')) ? 1 : 0), 0, 1);
+    const hand = this.input.hand || k.has(' ');
+    const fx = Math.sin(car.h), fz = Math.cos(car.h), rx = Math.cos(car.h), rz = -Math.sin(car.h);
+    let fv = car.vx * fx + car.vz * fz, lv = car.vx * rx + car.vz * rz;
+    const maxV = 27 * this.speedMul;
+    if (gas) fv += (fv < maxV ? 14 * this.speedMul : 0) * dt * (1 - Math.max(0, fv) / (maxV * 1.1));
+    if (brake) { if (fv > 0.5) fv -= 30 * dt; else fv -= 9 * dt * (fv > -9 ? 1 : 0); }
+    fv -= fv * 0.28 * dt; if (!gas && !brake) fv -= Math.sign(fv) * Math.min(Math.abs(fv), 1.2 * dt);
+    lv *= Math.exp(-(hand ? 1.4 : 7.5) * dt);
+    const yawRate = steer * 1.75 * clamp(fv / 7, -1, 1) * (1 - 0.3 * Math.abs(fv) / maxV) * (hand ? 1.5 : 1);
+    car.h += yawRate * dt;
+    const nfx = Math.sin(car.h), nfz = Math.cos(car.h), nrx = Math.cos(car.h), nrz = -Math.sin(car.h);
+    car.vx = nfx * fv + nrx * lv; car.vz = nfz * fv + nrz * lv;
+    car.x += car.vx * dt; car.z += car.vz * dt;
+    this.crashCool -= dt;
+    this.collide(dt);
+    this.speedKmh = Math.hypot(car.vx, car.vz) * 3.6;
+
+    // машины-«соседи»
+    const span = CITY_C.n * CITY_C.pitch + 40;
+    for (const a of this.ai) {
+      a.pos += a.dir * a.speed * dt;
+      if (a.pos > span - 20) a.pos = -20; if (a.pos < -20) a.pos = span - 20;
+      const ax = a.horiz ? a.pos : a.line, az = a.horiz ? a.line : a.pos;
+      a.m.group.position.set(ax, 0, az);
+      a.m.group.rotation.y = a.horiz ? (a.dir > 0 ? Math.PI / 2 : -Math.PI / 2) : (a.dir > 0 ? 0 : Math.PI);
+    }
+
+    // модель игрока
+    const g = this.carMesh.group;
+    car.steerVis += (steer * 0.4 - car.steerVis) * Math.min(1, dt * 10);
+    g.position.set(car.x, 0, car.z); g.rotation.set(0, car.h, -lv * 0.012 + 0, 'YXZ');
+    this.carMesh.wheels.forEach((w, i) => { if (i < 2) w.rotation.y = car.steerVis; w.children[0].rotation.x += fv * dt * 2.4; });
+    const L = this.carMesh.lights;
+    if (L) {
+      const ph = Math.floor(t * 6) % 2;
+      L.pr.intensity = ph ? 60 : 0; L.pb.intensity = ph ? 0 : 60;
+      L.lr.scale.y = ph ? 1.6 : 0.5; L.lb.scale.y = ph ? 0.5 : 1.6;
+    }
+
+    // камера погони
+    const back = 9 + this.speedKmh * 0.02;
+    const tx = car.x - Math.sin(car.h) * back, tz = car.z - Math.cos(car.h) * back, ty = 4.4 + this.speedKmh * 0.008;
+    const kk = 1 - Math.exp(-dt * 5);
+    this.cam.x += (tx - this.cam.x) * kk; this.cam.y += (ty - this.cam.y) * kk; this.cam.z += (tz - this.cam.z) * kk;
+    this.camera.position.copy(this.cam);
+    this.camera.lookAt(car.x + Math.sin(car.h) * 6, 1.4, car.z + Math.cos(car.h) * 6);
+    this.camera.fov = 62 + Math.min(18, this.speedKmh * 0.12); this.camera.updateProjectionMatrix();
+    this.sun.position.set(car.x + 30, 55, car.z + 20); this.sun.target.position.set(car.x, 0, car.z);
+
+    // цель
+    const dst = this.dest;
+    if (dst) {
+      this.marker.children[1].rotation.z += dt * 0.6;
+      if (Math.hypot(car.x - dst[0], car.z - dst[1]) < 9 && this.speedKmh < 28) {
+        this.callIdx += 1; this.setDestination();
+        this.sound.tone(880, 0.25, 'triangle', 0.12); this.sound.tone(1320, 0.35, 'triangle', 0.1);
+        this.onArrive?.(this.callIdx, !this.dest);
+      }
+    }
+    // дождь вокруг камеры
+    const rp = this.rain.geometry.attributes.position;
+    for (let i = 0; i < this.rainN; i++) {
+      const p = this.rainP[i]; p[1] -= 28 * dt; if (p[1] < 0) p[1] = 25;
+      const x0 = this.cam.x + p[0], z0 = this.cam.z + p[2];
+      rp.setXYZ(i * 2, x0, p[1], z0); rp.setXYZ(i * 2 + 1, x0 - 0.05, p[1] - 0.7, z0);
+    }
+    rp.needsUpdate = true;
+    // звук
+    if (this.engine) { this.engine.o.frequency.value = 45 + this.speedKmh * 1.1 + (gas ? 14 : 0); this.engine.f.frequency.value = 260 + this.speedKmh * 6; }
+    if (this.sirenOsc) { this.sirenOsc.o.frequency.value = 650 + 350 * (0.5 + 0.5 * Math.sin(t * 5.2)); this.sirenOsc.g.gain.value = this.siren ? 0.016 : 0; }
+    if (this.shake > 0.01) { this.camera.position.x += (Math.random() - 0.5) * this.shake; this.camera.position.y += (Math.random() - 0.5) * this.shake * 0.6; this.shake *= Math.exp(-dt * 6); }
+    this.updateFx(dt);
+  }
+  needShadow(f) { return f % 2 === 0; }
+  dispose() { removeEventListener('keydown', this._kd); removeEventListener('keyup', this._ku); this.sound.dispose(); super.dispose(); }
+}
+const CITY_C = { pitch: 60, road: 18, n: 6 };
+
+// ───────────── допросная ─────────────
+export class InterrogationStage extends Stage {
+  constructor(container, { suspect }) {
+    super(container, { bloom: 0.6 });
+    this.mood = 'calm'; this.moodT = 0; this.flashT = 0; this.sound = new SoundBed();
+    this.scene.background = new THREE.Color(0x0a0c0e); this.scene.fog = new THREE.Fog(0x0a0c0e, 4, 12);
+    this.scene.environmentIntensity = 0.15;
+    const wallTex = noiseTex(512, '#4a4e52', 34, [3, 2]);
+    const wallMat = std(0xffffff, { map: wallTex, bumpMap: wallTex, bumpScale: 1.1, roughness: 0.95, metalness: 0 });
+    const room = (w, h, x, y, z, ry = 0) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), wallMat); m.position.set(x, y, z); m.rotation.y = ry; m.receiveShadow = true; this.world.add(m); return m; };
+    room(9, 3.4, 0, 1.7, -3.2); room(7, 3.4, -4.5, 1.7, 0, Math.PI / 2); room(7, 3.4, 4.5, 1.7, 0, -Math.PI / 2);
+    const floorTex = noiseTex(512, '#2b2d30', 28, [4, 4]);
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(9, 7), std(0xffffff, { map: floorTex, roughness: 0.6, metalness: 0.1 }));
+    floor.rotation.x = -Math.PI / 2; floor.position.set(0, 0, 0); floor.receiveShadow = true; this.world.add(floor);
+    const ceil = new THREE.Mesh(new THREE.PlaneGeometry(9, 7), std(0x1b1d20, { roughness: 1 })); ceil.rotation.x = Math.PI / 2; ceil.position.set(0, 3.4, 0); this.world.add(ceil);
+    // односторонее зеркало
+    const mirror = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.4, 0.06), std(0x0c1014, { metalness: 1, roughness: 0.04 }));
+    mirror.position.set(-4.45, 1.9, -0.6); mirror.rotation.y = Math.PI / 2; this.world.add(mirror);
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(2.8, 1.6, 0.04), std(0x25282c, { metalness: 0.7 })); frame.position.set(-4.47, 1.9, -0.6); frame.rotation.y = Math.PI / 2; this.world.add(frame);
+    // стол
+    const tableMat = std(0x5b6168, { metalness: 0.8, roughness: 0.4 });
+    const top = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.08, 1.1), tableMat); top.position.set(0, 0.8, -0.5); top.castShadow = true; top.receiveShadow = true; this.world.add(top);
+    for (const [x, z] of [[-1.1, -0.9], [1.1, -0.9], [-1.1, -0.1], [1.1, -0.1]]) { const l = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.8, 0.07), tableMat); l.position.set(x, 0.4, z); l.castShadow = true; this.world.add(l); }
+    // папка и лампа на столе, наручники
+    const folder = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.03, 0.36), std(0xc7b377, { roughness: 0.8 })); folder.position.set(0.5, 0.86, -0.25); folder.rotation.y = 0.2; this.world.add(folder);
+    const cuffs = new THREE.Mesh(new THREE.TorusGeometry(0.07, 0.012, 6, 16), std(0xc4c8cc, { metalness: 1, roughness: 0.25 })); cuffs.rotation.x = Math.PI / 2; cuffs.position.set(-0.4, 0.86, -0.3); this.world.add(cuffs);
+    // подозреваемый
+    const sus = makeCop('plain', '', { uniformColor: suspect?.shirt ?? 0xd9791c });
+    sus.group.position.set(0, 0.72, -1.6); sus.group.rotation.y = 0; sus.group.scale.setScalar(1.15);
+    this.world.add(sus.group);
+    sus.group.traverse((o) => { if (o.isSprite) o.visible = false; });
+    this.sus = sus;
+    // подвесная лампа
+    this.lamp = new THREE.Group(); this.lamp.position.set(0, 3.4, -0.5);
+    const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.9, 5), std(0x000000)); cord.position.y = -0.45; this.lamp.add(cord);
+    const shade = new THREE.Mesh(new THREE.ConeGeometry(0.35, 0.26, 20, 1, true), std(0x1d2024, { metalness: 0.8, roughness: 0.4, side: THREE.DoubleSide })); shade.position.y = -0.95; this.lamp.add(shade);
+    this.bulb = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 10), new THREE.MeshBasicMaterial({ color: 0xfff1cf, toneMapped: false })); this.bulb.position.y = -1.0; this.lamp.add(this.bulb);
+    this.spot = new THREE.SpotLight(0xffe9c2, 120, 9, 0.8, 0.6, 2); this.spot.position.set(0, -1.0, 0); this.spot.target.position.set(0, -2.6, -0.1); this.spot.castShadow = true;
+    this.spot.shadow.mapSize.set(1024, 1024); this.spot.shadow.bias = -0.0005; this.lamp.add(this.spot, this.spot.target);
+    this.shadowLights.push(this.spot);
+    this.world.add(this.lamp);
+    const cold = new THREE.PointLight(0x6d8fb0, 6, 9, 2); cold.position.set(-3, 1.9, 0.5); this.world.add(cold);
+    // камера: следователь сидит напротив
+    this.camera.position.set(0, 1.7, 2.1); this.camera.fov = 48; this.camera.updateProjectionMatrix();
+    this.camBase = new THREE.Vector3(0, 1.7, 2.1);
+    this.hum = this.sound.osc('sine', 60, 0.012, 200);
+  }
+  setMood(m) { this.mood = m; this.moodT = 0; if (m === 'nervous') this.sound.tone(110, 0.3, 'sine', 0.05); if (m === 'broken') { this.flashT = 1; this.sound.tone(70, 0.6, 'sawtooth', 0.08); } }
+  flash() { this.flashT = 0.8; this.sound.tone(200, 0.12, 'square', 0.06); }
+  needShadow(f) { return f % 4 === 0 || f < 4; }
+  update(dt, t) {
+    this.moodT += dt;
+    const sw = Math.sin(t * 0.9) * 0.08;
+    this.lamp.rotation.z = sw * 0.12 + (this.flashT > 0 ? Math.sin(t * 40) * 0.05 * this.flashT : 0);
+    this.lamp.rotation.x = Math.cos(t * 0.7) * 0.02;
+    const flick = this.flashT > 0 ? (Math.sin(t * 60) > 0 ? 1 : 0.15) : 1;
+    this.spot.intensity = 120 * flick; this.bulb.material.color.setHex(flick > 0.5 ? 0xfff1cf : 0x3a342a);
+    this.flashT = Math.max(0, this.flashT - dt);
+    const s = this.sus;
+    let ty = 0, tx = 0, shake = 0;
+    if (this.mood === 'calm') { ty = Math.sin(t * 0.5) * 0.12; tx = 0; }
+    else if (this.mood === 'nervous') { ty = Math.sin(t * 1.7) * 0.5; tx = 0.1; shake = 0.012; }
+    else if (this.mood === 'broken') { ty = 0; tx = -0.5; shake = 0.006; }
+    s.ty += (ty - s.ty) * Math.min(1, dt * 3); s.tx += (tx - s.tx) * Math.min(1, dt * 3);
+    s.head.rotation.y = s.ty; s.head.rotation.x = -s.tx;
+    s.head.position.y = 0.86 + (shake ? Math.sin(t * 30) * shake : 0) + (this.mood === 'broken' ? -0.04 : 0);
+    s.mouth.scale.y = this.mood === 'calm' ? 1 : 1 + Math.abs(Math.sin(t * 9)) * 1.5;
+    for (const a of s.arms) a.rotation.x += (-1.1 - a.rotation.x) * Math.min(1, dt * 2);
+    this.camera.position.set(this.camBase.x + Math.sin(t * 0.4) * 0.03, this.camBase.y + Math.sin(t * 0.8) * 0.012, this.camBase.z);
+    this.camera.lookAt(0, 1.55, -1.5);
+    this.updateFx(dt);
+  }
+  dispose() { this.sound.dispose(); super.dispose(); }
+}
+
+// ───────────── гардероб (предпросмотр полицейского) ─────────────
+export class WardrobeStage extends Stage {
+  constructor(container, { cos, nick = 'Вы' }) {
+    super(container, { bloom: 0.35 });
+    this.nick = nick; this.spin = 0.5; this.drag = null; this.copObj = null;
+    this.scene.background = new THREE.Color(0x0b0e12); this.scene.fog = new THREE.Fog(0x0b0e12, 6, 14);
+    const pl = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.2, 0.12, 40), std(0x2a2e33, { metalness: 0.8, roughness: 0.35 }));
+    pl.position.y = -0.1; pl.receiveShadow = true; this.world.add(pl);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.02, 8, 48), new THREE.MeshBasicMaterial({ color: 0xffb020, toneMapped: false })); ring.rotation.x = Math.PI / 2; ring.position.y = -0.03; this.world.add(ring);
+    const key = new THREE.SpotLight(0xfff0d8, 160, 12, 0.6, 0.5, 2); key.position.set(2.5, 4, 3.5); key.target.position.set(0, 1.5, 0); key.castShadow = true; key.shadow.mapSize.set(1024, 1024);
+    this.world.add(key, key.target); this.shadowLights.push(key);
+    const rim = new THREE.PointLight(0x5f8fff, 30, 10, 2); rim.position.set(-2.5, 2, -2.5); this.world.add(rim);
+    this.pivot = new THREE.Group(); this.world.add(this.pivot);
+    this.setCos(cos);
+    this.camera.position.set(0, 2.0, 5.6); this.camera.lookAt(0, 1.55, 0); this.camera.fov = 40; this.camera.updateProjectionMatrix();
+    const el = this.renderer.domElement;
+    el.addEventListener('pointerdown', (e) => { this.drag = e.clientX; el.setPointerCapture?.(e.pointerId); });
+    el.addEventListener('pointermove', (e) => { if (this.drag !== null) { this.spin += (e.clientX - this.drag) * 0.01; this.drag = e.clientX; } });
+    el.addEventListener('pointerup', () => { this.drag = null; });
+  }
+  setCos(cos) {
+    if (this.copObj) { this.pivot.remove(this.copObj.group); this.copObj.group.traverse((o) => { o.geometry?.dispose?.(); }); }
+    this.copObj = makeCop('plain', this.nick, cos);
+    this.copObj.group.position.y = 0.87;
+    this.copObj.group.scale.setScalar(1.45);
+    this.copObj.group.traverse((o) => { if (o.isSprite) o.visible = false; });
+    this.pivot.add(this.copObj.group);
+    this.shadowDirty = 4;
+  }
+  needShadow(f) { return f % 3 === 0; }
+  update(dt, t) {
+    if (this.drag === null) this.spin += dt * 0.35;
+    this.pivot.rotation.y = this.spin;
+    this.copObj.head.rotation.y = Math.sin(t * 0.6) * 0.15;
+    this.updateFx(dt);
+  }
+}

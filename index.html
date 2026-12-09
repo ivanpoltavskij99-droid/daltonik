@@ -15,6 +15,7 @@
     }
   }
   </script>
+  <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -22,7 +23,7 @@
   <div id="vignette"></div>
 
   <div id="loading" class="center-msg">Загрузка 3D…</div>
-  <div id="rotate" class="center-msg"><div style="text-align:center"><div style="font-size:56px">📱↻</div>Поверните телефон горизонтально</div></div>
+  <div id="rotate" class="center-msg"><div style="text-align:center"><div style="font-size:56px">📱↻</div>Поверните телефон горизонтально<div class="muted small" style="margin-top:8px;letter-spacing:0;text-transform:none">или нажмите на экран</div></div></div>
 
   <!-- ───── Авторизация ───── -->
   <section id="screen-auth" class="screen hidden">
@@ -56,6 +57,7 @@
       <div class="logo small">ДАЛЬТОНИК</div>
       <div class="spacer"></div>
       <div class="me"><b id="me-nick"></b><span id="me-stats" class="muted small"></span></div>
+      <button class="idchip" id="btn-myid" title="Скопировать мой ID"><span class="muted">ID</span> <b id="my-pid">—</b> 📋</button>
       <button class="btn small hidden" id="btn-upgrade">💾 Сохранить аккаунт</button>
       <button class="icon-btn" id="btn-nick" title="Сменить ник">✎</button>
       <button class="icon-btn q-btn" title="Качество графики">⚙</button>
@@ -65,27 +67,59 @@
     </header>
     <main class="menu-grid">
       <div class="card play-card">
-        <h2>Операция</h2>
-        <p class="muted">Играют двое, каждый на своём устройстве. Выберите друга справа и нажмите 🎮 — лобби создастся само.</p>
-        <button class="btn primary big" id="btn-bot">🤖 Играть с ботом Лисой</button>
-        <p class="muted small">Лиса понимает текст и голос (🎤) и отвечает письменно.</p>
-        <div class="join-row">
-          <input id="join-code" maxlength="5" placeholder="КОД" autocapitalize="characters" autocomplete="off">
-          <button class="btn" id="btn-join">Войти по коду</button>
+        <div class="tabs" id="menu-tabs">
+          <button data-mt="play" class="active">🎮 Играть</button>
+          <button data-mt="rooms" id="tab-rooms">🌐 Комнаты</button>
+        </div>
+
+        <div id="mt-play">
+          <p class="muted">Играют двое, каждый на своём устройстве. Позовите друга кнопкой 🎮 справа или откройте вкладку «Комнаты».</p>
+          <button class="btn primary big" id="btn-bot">🤖 Играть с ботом Лисой</button>
+          <button class="btn big story-btn" id="btn-story">🎖 Сюжет: штаб, вызовы, допросы</button>
+          <button class="btn big" id="btn-bot3">🚓 Трое: я + боты Лиса и Рекс</button>
+          <p class="muted small">Лиса понимает текст и голос (🎤) и отвечает письменно.</p>
+          <div class="join-row">
+            <input id="join-code" maxlength="5" placeholder="ID комнаты" autocapitalize="characters" autocomplete="off">
+            <button class="btn" id="btn-join">Войти по ID</button>
+          </div>
+        </div>
+
+        <div id="mt-rooms" class="hidden">
+          <form id="rooms-search" class="inline-form">
+            <input id="rooms-q" placeholder="Название, ID комнаты или ID хозяина" maxlength="24" autocomplete="off">
+            <button class="btn" type="submit" title="Найти">🔍</button>
+            <button class="btn" type="button" id="rooms-refresh" title="Обновить">⟳</button>
+          </form>
+          <div id="rooms-list" class="rooms-list"></div>
+          <form id="room-create-form" class="room-create">
+            <div class="muted small">Создать свою комнату</div>
+            <input id="rc-name" placeholder="Название (3–24 символа)" maxlength="24" autocomplete="off">
+            <div class="row-between">
+              <div class="seg" id="rc-vis"><button type="button" data-v="1" class="active">Открытая</button><button type="button" data-v="0">Закрытая</button></div>
+              <div class="seg" id="rc-mode"><button type="button" data-m="2" class="active">👥 2</button><button type="button" data-m="3">🚓 3</button></div>
+              <button class="btn primary" type="submit">＋ Создать</button>
+            </div>
+            <div class="muted small" id="rc-hint">Открытую комнату видят все во вкладке. Закрытая находится только по её ID.</div>
+          </form>
         </div>
       </div>
       <aside class="card friends-card">
+        <div class="myid-box">
+          <div><div class="muted small">Ваш ID <span id="pid-kind"></span></div><div class="myid" id="my-pid-big">—</div></div>
+          <button class="btn small" id="btn-copyid">📋 Копировать</button>
+        </div>
+        <p class="muted small" id="pid-note"></p>
+        <form id="find-form" class="inline-form">
+          <input id="find-q" placeholder="ID друга или ник" maxlength="16" autocomplete="off" autocapitalize="characters">
+          <button class="btn primary" type="submit">＋ Добавить</button>
+        </form>
+        <div id="find-results"></div>
         <div class="tabs" id="friend-tabs">
           <button data-ft="list" class="active">Друзья <i id="cnt-friends"></i></button>
           <button data-ft="req">Заявки <i id="cnt-req"></i></button>
-          <button data-ft="find">Поиск</button>
         </div>
         <div id="ft-list" class="ft"></div>
         <div id="ft-req" class="ft hidden"></div>
-        <div id="ft-find" class="ft hidden">
-          <form id="find-form" class="inline-form"><input id="find-q" placeholder="Ник игрока" maxlength="16" autocomplete="off"><button class="btn" type="submit">Найти</button></form>
-          <div id="find-results"></div>
-        </div>
       </aside>
     </main>
   </section>
@@ -99,25 +133,53 @@
       <button class="icon-btn" id="btn-help2" title="Как играть">?</button>
       <button class="btn small" id="btn-leave">Выйти из комнаты</button>
     </header>
-    <main class="room-grid">
-      <div class="card">
-        <h2>Комната <span class="code" id="room-code"></span></h2>
-        <button class="btn small" id="btn-copy">Скопировать код</button>
-        <div id="room-players" class="players"></div>
-        <div id="room-wait" class="muted">Ждём второго игрока: отправьте код или позовите друга из списка.</div>
-        <div id="room-friends" class="room-friends"></div>
-        <div class="settings">
-          <label>Время на раунд
-            <select id="set-time"><option value="180">3 минуты</option><option value="300">5 минут</option><option value="480">8 минут</option></select>
-          </label>
+    <main class="lobby">
+      <div class="lobby-main">
+        <div class="card room-head">
+          <div class="room-title">
+            <div class="room-name" id="room-name"></div>
+            <div class="muted small">ID комнаты <span class="code" id="room-code"></span></div>
+          </div>
+          <div class="room-actions">
+            <button class="btn small" id="btn-copycode">📋 Код</button>
+            <button class="btn small" id="btn-copy">🔗 Ссылка</button>
+          </div>
         </div>
-        <div class="row">
+
+        <div class="slots" id="room-players"></div>
+
+        <div class="card invite-card" id="invite-card">
+          <h3>Пригласить игрока</h3>
+          <div id="room-friends" class="invite-list"></div>
+          <form id="invite-form" class="inline-form">
+            <input id="invite-id" placeholder="Позвать по ID (например 4829157)" maxlength="8" autocomplete="off" autocapitalize="characters">
+            <button class="btn" type="submit">Позвать</button>
+          </form>
+          <p class="muted small" id="room-wait">Ждём второго игрока. Он может зайти по ссылке или коду комнаты.</p>
+        </div>
+
+        <div class="card settings-card">
+          <div class="muted small" id="mode-label">Игроков</div>
+          <div class="seg" id="mode-seg"><button data-m="2">👥 Двое</button><button data-m="3">🚓 Трое: глухой · немой · дальтоник</button></div>
+          <div class="muted small">Время на раунд</div>
+          <div class="seg" id="time-seg">
+            <button data-t="180">3 мин</button><button data-t="300">5 мин</button><button data-t="480">8 мин</button>
+          </div>
+          <div class="muted small" id="vis-label">Доступ</div>
+          <div class="seg" id="vis-seg"><button data-v="1">Открытая</button><button data-v="0">Закрытая</button></div>
+          <div id="room-score" class="muted small"></div>
+        </div>
+
+        <div class="row start-row">
           <button class="btn primary big" id="btn-start">▶ Начать</button>
-          <button class="btn" id="btn-mic">🎤 Голос</button>
+          <button class="btn big mic-btn" id="btn-mic">🎤 Голос</button>
         </div>
-        <div id="room-score" class="muted small"></div>
       </div>
-      <div class="card chat-card"><h3>Чат</h3><div class="chat" id="chat-lobby"></div></div>
+      <div class="card chat-card"><h3>Чат комнаты</h3><div class="chat" id="chat-lobby"></div></div>
+      <aside class="card allrooms" id="allrooms">
+        <div class="row-between"><h3>Все комнаты <span id="ar-count" class="badge"></span></h3><button class="icon-btn mini" id="ar-refresh" title="Обновить">↻</button></div>
+        <div class="ar-list" id="ar-list"></div>
+      </aside>
     </main>
   </section>
 
@@ -144,6 +206,45 @@
   </section>
 
   <!-- ───── Бумажка разведчика ───── -->
+
+  <section id="screen-story" class="screen hidden">
+    <header class="topbar">
+      <button class="btn small" id="st-back">← В меню</button>
+      <div class="logo">ШТАБ</div>
+      <div class="spacer"></div>
+      <div class="wallet"><span class="coin" id="st-money">0 ₽</span><span class="coin bt" id="st-bt">0 БТ</span></div>
+    </header>
+    <main class="story-main">
+      <div class="tabs" id="st-tabs"><button data-st="missions" class="active">📋 Миссии</button><button data-st="shop">🛒 Магазин</button><button data-st="wardrobe">🎩 Гардероб</button></div>
+      <div id="st-pane" class="card st-pane"></div>
+    </main>
+  </section>
+
+  <section id="screen-field" class="screen hidden">
+    <div class="hud-top">
+      <div class="pill" id="fd-info"></div>
+      <div class="timer" id="fd-timer"></div>
+      <button class="icon-btn" id="fd-exit" title="Прервать">✕</button>
+    </div>
+    <div class="fd-side"><div class="meter" title="Сигнал металлоискателя"><i id="fd-meter"></i></div><div class="pill" id="fd-probe"></div></div>
+    <div class="hud-bottom"><div class="pill" id="fd-hint">Идите, водя катушкой: чем чаще писк, тем ближе металл. Низкий тон — крупное железо.</div><button class="btn primary big" id="fd-dig">🪏 Копать</button></div>
+  </section>
+
+  <section id="screen-drive" class="screen hidden">
+    <div class="hud-top">
+      <div class="pill" id="dr-info"></div>
+      <div class="timer" id="dr-timer"></div>
+      <button class="icon-btn" id="dr-exit" title="Прервать">✕</button>
+    </div>
+    <div class="dr-map"><canvas id="dr-canvas" width="160" height="160"></canvas><div class="pill" id="dr-text"></div></div>
+    <div class="dr-speed" id="dr-speed">0</div>
+    <div class="dr-pad dr-left"><button class="pad" id="dr-l">◀</button><button class="pad" id="dr-r">▶</button></div>
+    <div class="dr-pad dr-right"><button class="pad" id="dr-siren">🚨</button><button class="pad" id="dr-brake">⛔</button><button class="pad gas" id="dr-gas">⛽</button></div>
+  </section>
+
+  <section id="screen-quiz" class="screen hidden"><div class="quiz" id="quiz-root"></div></section>
+
+  <div id="story-modal" class="overlay hidden"><div class="st-modal" id="story-modal-body"></div></div>
   <div id="paper-overlay" class="overlay hidden">
     <div class="paper">
       <button class="paper-close" id="paper-close">✕</button>

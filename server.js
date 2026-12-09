@@ -11,7 +11,10 @@ import * as bot from './bot.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
-const PUBLIC_DIR = path.join(__dirname, 'public');
+// Обычно страницы лежат в public/. Если все файлы загружены в корень репозитория — отдаём их оттуда (кроме серверных).
+const FLAT = !fs.existsSync(path.join(__dirname, 'public', 'index.html'));
+const PUBLIC_DIR = FLAT ? __dirname : path.join(__dirname, 'public');
+const FLAT_ALLOWED = new Set(['/index.html', '/app.js', '/scenes.js', '/offline.js', '/story.js', '/storyui.js', '/style.css', '/manifest.webmanifest', '/puzzle.js', '/bot.js']);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
 const YANDEX_CLIENT_ID = process.env.YANDEX_CLIENT_ID || '';
@@ -19,6 +22,10 @@ const TRUST_PROXY = process.env.TRUST_PROXY === '1';
 const scrypt = promisify(crypto.scrypt);
 
 const BOT_ID = bot.BOT_ID;
+const BOT2_ID = 'bot2';
+const BOT2_NICK = 'Рекс';
+const BOT2_USER = { id: BOT2_ID, nick: `${BOT2_NICK} (ИИ)`, stats: { games: 0, wins: 0 } };
+const isBot = (id) => id === BOT_ID || id === BOT2_ID;
 const BOT_USER = { id: BOT_ID, nick: `${bot.BOT_NICK} (ИИ)`, stats: { games: 0, wins: 0 } };
 const SESSION_TTL = 30 * 24 * 3600 * 1000;
 const MAX_FRAME = 64 * 1024;
@@ -35,14 +42,27 @@ try {
 const emailIndex = new Map();
 const nickIndex = new Map();
 const providerIndex = new Map();
+const pidIndex = new Map();
 function reindex() {
-  emailIndex.clear(); nickIndex.clear(); providerIndex.clear();
+  emailIndex.clear(); nickIndex.clear(); providerIndex.clear(); pidIndex.clear();
   for (const u of Object.values(db.users)) {
     if (u.email) emailIndex.set(u.email, u.id);
     nickIndex.set(u.nick.toLowerCase(), u.id);
+    if (u.pid) pidIndex.set(u.pid, u.id);
     for (const [prov, sub] of Object.entries(u.providers || {})) providerIndex.set(`${prov}:${sub}`, u.id);
   }
 }
+// Публичный ID: у аккаунта — 7 цифр (постоянный), у гостя — «G» + 6 цифр (временный: новый гость = новый ID)
+function newPid(guest) {
+  for (;;) {
+    const digits = guest ? 6 : 7;
+    const n = crypto.randomInt(10 ** (digits - 1), 10 ** digits);
+    const pid = guest ? `G${n}` : String(n);
+    if (!pidIndex.has(pid)) return pid;
+  }
+}
+const normPid = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+for (const u of Object.values(db.users)) if (!u.pid) { u.pid = newPid(!!u.guest); pidIndex.set(u.pid, u.id); }
 reindex();
 const now0 = Date.now();
 for (const [k, s] of Object.entries(db.sessions)) if (s.exp < now0) delete db.sessions[k];
@@ -73,8 +93,8 @@ function saveNow() {
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { saveNow(); process.exit(0); });
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const publicUser = (u) => ({ id: u.id, nick: u.nick });
-const meOf = (u) => ({ id: u.id, nick: u.nick, guest: !!u.guest, email: u.email || null, stats: u.stats, providers: Object.keys(u.providers || {}) });
+const publicUser = (u) => ({ id: u.id, nick: u.nick, pid: u.pid });
+const meOf = (u) => ({ id: u.id, pid: u.pid, nick: u.nick, guest: !!u.guest, email: u.email || null, stats: u.stats, providers: Object.keys(u.providers || {}) });
 
 const NICK_RE = /^[\p{L}\p{N}_-]{3,16}$/u;
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]{2,}$/;
@@ -91,7 +111,7 @@ function uniqueNick(base) {
 function createUser({ email, nick, pass, emailVerified, provider, subject, guest }) {
   const id = crypto.randomBytes(6).toString('hex');
   const u = {
-    id, nick, guest: !!guest, email: email || null, emailVerified: !!emailVerified, pass: pass || null,
+    id, pid: newPid(!!guest), nick, guest: !!guest, email: email || null, emailVerified: !!emailVerified, pass: pass || null,
     providers: provider ? { [provider]: subject } : {},
     friends: [], incoming: [], outgoing: [],
     stats: { games: 0, wins: 0 }, created: Date.now(),
@@ -128,7 +148,7 @@ setInterval(() => { const t = Date.now(); for (const [k, v] of hits) if (!v.some
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml',
+  '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.ico': 'image/x-icon', '.webp': 'image/webp',
 };
 
@@ -266,7 +286,9 @@ async function handleApi(req, res, url) {
     if (password.length < 6 || password.length > 100) return json(res, 400, { error: 'Пароль: от 6 до 100 символов.' });
     if (emailIndex.has(email)) return json(res, 409, { error: 'Эта почта уже зарегистрирована.' });
     u.email = email; u.pass = await hashPassword(password); u.emailVerified = false; u.guest = false;
+    pidIndex.delete(u.pid); u.pid = newPid(false); // у аккаунта ID постоянный
     reindex(); save();
+    pushFriendsToFriends(u);
     return json(res, 200, { me: meOf(u) });
   }
 
@@ -300,6 +322,7 @@ function serveStatic(req, res, url) {
   if (rel === '/' || !path.extname(rel)) rel = '/index.html';
   // общие модули (загадки и бот) нужны и браузеру для офлайн-режима
   const shared = rel === '/puzzle.js' || rel === '/bot.js';
+  if (FLAT && !FLAT_ALLOWED.has(rel)) { res.writeHead(404); return res.end('Not found'); }
   const full = shared ? path.join(__dirname, rel) : path.normalize(path.join(PUBLIC_DIR, rel));
   if (!shared && !full.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403); return res.end('Forbidden'); }
   fs.readFile(full, (err, data) => {
@@ -347,7 +370,7 @@ class Conn {
     this.user = null;
     this.alive = true;
     this.closed = false;
-    this.tokens = 30;
+    this.tokens = 80;
     this.lastRefill = Date.now();
     socket.on('data', (d) => this.onData(d));
     socket.on('close', () => this.onClose());
@@ -444,7 +467,7 @@ class Conn {
 
   allow() {
     const t = Date.now();
-    this.tokens = Math.min(30, this.tokens + ((t - this.lastRefill) / 1000) * 10);
+    this.tokens = Math.min(80, this.tokens + ((t - this.lastRefill) / 1000) * 25);
     this.lastRefill = t;
     if (this.tokens < 1) return false;
     this.tokens -= 1;
@@ -493,7 +516,11 @@ const toast = (uid, msg) => sendTo(uid, { t: 'error', msg });
 
 // ───────────────────────── Друзья ─────────────────────────
 function friendsSnapshot(u) {
-  const row = (id) => { const x = db.users[id]; return x ? { id, nick: x.nick, online: conns.has(id), inRoom: userRoom.has(id) } : null; };
+  const row = (id) => {
+    const x = db.users[id]; if (!x) return null;
+    const rm = rooms.get(userRoom.get(id));
+    return { id, pid: x.pid, nick: x.nick, guest: !!x.guest, online: conns.has(id), inRoom: !!rm, playing: rm?.phase === 'playing' };
+  };
   return {
     friends: u.friends.map(row).filter(Boolean).sort((a, b) => Number(b.online) - Number(a.online) || a.nick.localeCompare(b.nick)),
     incoming: u.incoming.map(row).filter(Boolean),
@@ -515,9 +542,9 @@ function makeFriends(a, b) {
 }
 
 // ───────────────────────── Комнаты и игра ─────────────────────────
-const U = (id) => (id === BOT_ID ? BOT_USER : db.users[id]);
-const isOnline = (id) => id === BOT_ID || conns.has(id);
-const humanOf = (room) => room.players.find((x) => x !== BOT_ID);
+const U = (id) => (id === BOT_ID ? BOT_USER : id === BOT2_ID ? BOT2_USER : db.users[id]);
+const isOnline = (id) => isBot(id) || conns.has(id);
+const humanOf = (room) => room.players.find((x) => !isBot(x));
 const rooms = new Map();
 const userRoom = new Map();
 const offlineTimers = new Map();
@@ -533,9 +560,9 @@ function newCode() {
 
 function roomSnapshot(room) {
   return {
-    code: room.code, host: room.host, phase: room.phase, round: room.round, bot: !!room.bot,
+    code: room.code, host: room.host, hostPid: U(room.host)?.pid, name: room.name, public: !!room.public, mode: room.mode, phase: room.phase, round: room.round, bot: !!room.bot,
     settings: room.settings, stats: room.stats,
-    players: room.players.map((id) => ({ id, nick: U(id).nick, online: isOnline(id), bot: id === BOT_ID })),
+    players: room.players.map((id) => ({ id, nick: U(id).nick, online: isOnline(id), bot: isBot(id), cos: U(id).cos || null })),
     serverNow: Date.now(),
   };
 }
@@ -547,8 +574,14 @@ function rolePayload(room, uid) {
   const p = g.puz;
   const base = {
     t: 'game.start', round: room.round, endsAt: g.endsAt, now: Date.now(),
-    partner: U(partnerOf(room, uid))?.nick || '?',
+    partner: U(partnerOf(room, uid))?.nick || '?', mode: room.mode,
   };
+  if (room.mode === 3) {
+    base.team = room.players.map((id) => ({ id, nick: U(id).nick, cos: U(id).cos || null, role: id === g.defuserId ? 'defuser' : id === g.deafId ? 'intel' : 'mute' }));
+    base.me = uid;
+    base.gesture = g.gesture ?? -1;
+    if (uid === g.muteId) return { ...base, role: 'mute' };
+  }
   if (uid === g.defuserId) {
     // Сапёру НЕ отправляем ни цветов, ни загадок — только серые оттенки и бирки.
     return { ...base, role: 'defuser', wires: p.col.map((_, i) => ({ pos: i, symbol: p.sym[i], shade: p.shades[i] })) };
@@ -563,9 +596,11 @@ function rolePayload(room, uid) {
   };
 }
 
-function createRoom(host) {
+const defaultRoomName = (u) => `Комната ${u.nick}`.slice(0, 24);
+function createRoom(host, { name, isPublic = false, mode = 2 } = {}) {
   const room = {
     code: newCode(), host: host.id, players: [host.id], phase: 'lobby', round: 0,
+    name: name || defaultRoomName(host), public: !!isPublic, mode: mode === 3 ? 3 : 2, created: Date.now(),
     settings: { time: 300 }, stats: { defused: 0, exploded: 0 }, chat: [], game: null, lastDefuser: null,
   };
   rooms.set(room.code, room);
@@ -584,7 +619,7 @@ function leaveRoom(uid, { silent = false } = {}) {
   if (room.game && !room.game.done) { clearTimeout(room.game.timer); }
   room.game = null;
   room.phase = 'lobby';
-  if (!room.players.some((id) => id !== BOT_ID)) { botCleanup(room); rooms.delete(room.code); }
+  if (!room.players.some((id) => !isBot(id))) { botCleanup(room); rooms.delete(room.code); }
   else {
     if (room.host === uid) room.host = room.players[0];
     const left = db.users[uid]?.nick || '?';
@@ -598,20 +633,28 @@ function leaveRoom(uid, { silent = false } = {}) {
 }
 
 function startRound(room) {
-  if (room.players.length !== 2) return false;
+  if (room.players.length !== room.mode) return false;
   if (!room.players.every(isOnline)) return false;
   room.round += 1;
   const puz = genPuzzle();
-  let defuserId;
-  if (!room.lastDefuser || !room.players.includes(room.lastDefuser)) defuserId = room.players[crypto.randomInt(2)];
-  else defuserId = partnerOf(room, room.lastDefuser);
-  room.lastDefuser = defuserId;
   const dur = room.settings.time * 1000;
+  let g;
+  if (room.mode === 3) {
+    // Роли вращаются каждый раунд: глухой → немой → дальтоник.
+    const off = room.round === 1 ? crypto.randomInt(3) : room.roleOff + 1;
+    room.roleOff = off;
+    const P = room.players;
+    const deafId = P[off % 3], muteId = P[(off + 1) % 3], defuserId = P[(off + 2) % 3];
+    g = { puz, defuserId, intelId: deafId, deafId, muteId, gesture: -1 };
+  } else {
+    let defuserId;
+    if (!room.lastDefuser || !room.players.includes(room.lastDefuser)) defuserId = room.players[crypto.randomInt(2)];
+    else defuserId = partnerOf(room, room.lastDefuser);
+    room.lastDefuser = defuserId;
+    g = { puz, defuserId, intelId: partnerOf(room, defuserId) };
+  }
   room.phase = 'playing';
-  room.game = {
-    puz, defuserId, intelId: partnerOf(room, defuserId), endsAt: Date.now() + dur, done: false,
-    timer: setTimeout(() => finishGame(room, 'timeout', null), dur),
-  };
+  room.game = { ...g, endsAt: Date.now() + dur, done: false, timer: setTimeout(() => finishGame(room, 'timeout', null), dur) };
   broadcastRoom(room);
   for (const id of room.players) sendTo(id, rolePayload(room, id));
   if (room.bot) botOnRoundStart(room);
@@ -633,7 +676,7 @@ function finishGame(room, outcome, cutIndex) {
     target: colorById(g.puz.target).name,
   };
   for (const id of room.players) {
-    if (id === BOT_ID) continue;
+    if (isBot(id)) continue;
     const u = db.users[id];
     u.stats.games += 1;
     if (outcome === 'defused') u.stats.wins += 1;
@@ -645,14 +688,14 @@ function finishGame(room, outcome, cutIndex) {
 }
 
 function onUserOnline(u) {
-  sendTo(u.id, { t: 'hello', me: meOf(u), ...friendsSnapshot(u), serverNow: Date.now() });
+  sendTo(u.id, { t: 'hello', me: meOf(u), ...friendsSnapshot(u), serverNow: Date.now(), story: u.story || null });
   const code = userRoom.get(u.id);
   const room = code && rooms.get(code);
   clearTimeout(offlineTimers.get(u.id));
   offlineTimers.delete(u.id);
   if (room) {
     sendTo(u.id, { t: 'room', room: roomSnapshot(room) });
-    sendTo(u.id, { t: 'chat.history', list: room.chat });
+    sendTo(u.id, { t: 'chat.history', list: chatFor(room, u.id) });
     if (room.phase === 'playing' && room.game && !room.game.done) sendTo(u.id, rolePayload(room, u.id));
     broadcastRoom(room);
   }
@@ -677,23 +720,25 @@ function botCleanup(room) {
 }
 
 /** Ответы бота идут строго по очереди, с «печатает…» и паузой, зависящей от длины. */
-function botSay(room, text, minDelay = 500) {
+function botSay(room, text, minDelay = 500, who = BOT_ID) {
   const hid = humanOf(room);
   if (!hid) return;
   room.botQueue = (room.botQueue || Promise.resolve()).then(async () => {
     if (room.botDead) return;
-    sendTo(hid, { t: 'typing', on: true });
+    const deaf = () => room.mode === 3 && room.phase === 'playing' && room.game && !room.game.done && room.game.deafId === hid;
+    if (!deaf()) sendTo(hid, { t: 'typing', on: true });
     await new Promise((r) => setTimeout(r, Math.min(2600, minDelay + text.length * 16)));
     if (room.botDead) return;
-    const msg = { from: BOT_ID, nick: bot.BOT_NICK, text, ts: Date.now(), bot: true };
+    const msg = { from: who, nick: who === BOT2_ID ? BOT2_NICK : bot.BOT_NICK, text, ts: Date.now(), bot: true };
     room.chat.push(msg);
     if (room.chat.length > 100) room.chat.shift();
     sendTo(hid, { t: 'typing', on: false });
-    sendTo(hid, { t: 'chat', msg });
+    if (!deaf()) sendTo(hid, { t: 'chat', msg }); // глухой человек сообщения ботов не читает
   });
 }
 
 function botOnRoundStart(room) {
+  if (room.mode === 3) { bot3OnRoundStart(room); return; }
   const g = room.game;
   const p = g.puz;
   room.botLayout = null;
@@ -707,7 +752,64 @@ function botOnRoundStart(room) {
 }
 
 function botOnResult(room, outcome) {
+  if (room.mode === 3) { clearTimeout(room.botPending?.timer); room.botPending = null; }
   botSay(room, outcome === 'defused' ? 'Есть! Бомба обезврежена. Следующий раунд? Роли поменяются.' : outcome === 'timeout' ? 'Время вышло… Ничего, в следующий раз быстрее.' : 'Бум… Разберёмся, что пошло не так, и ещё раз.');
+}
+
+// ── Режим «трое с ботами»: человек + Лиса + Рекс. Боты занимают две оставшиеся роли. ──
+const nameOfBot = (id) => (id === BOT2_ID ? BOT2_NICK : bot.BOT_NICK);
+function bot3Show(room, pos) {
+  const g = room.game; if (!g || g.done) return;
+  g.gesture = pos;
+  sendTo(humanOf(room), { t: 'gesture', pos });
+}
+function bot3Cutter(room, idx) {
+  clearTimeout(room.botPending?.timer);
+  const g = room.game;
+  const timer = setTimeout(() => { room.botPending = null; if (room.game === g && !g.done) finishGame(room, idx === g.puz.targetPos ? 'defused' : 'exploded', idx); }, 3000);
+  room.botPending = { idx, timer };
+}
+function bot3OnRoundStart(room) {
+  const g = room.game, p = g.puz, hid = humanOf(room);
+  room.botLayout = null; room.botHeard = false;
+  clearTimeout(room.botPending?.timer); room.botPending = null;
+  const col = colorById(p.target).name;
+  if (hid === g.defuserId) { // человек — дальтоник; глухой бот читает записку, немой бот ждёт бирки
+    botSay(room, `Я глухой, но записка у меня: резать нужно ${col} провод. Загадки: ${p.clues.map((c, i) => `${i + 1}) ${c.text}`).join(' ')} Назови бирки слева направо — немой Рекс покажет провод.`, 600, g.deafId);
+  } else if (hid === g.deafId) { // человек — глухой: боты молчат для него; ждём, когда он расскажет записку
+    botSay(room, 'Дальтоник называет бирки, немой ждёт твой рассказ. (Ты глухой — это сообщение ты не увидишь.)', 400, g.defuserId);
+  } else { // человек — немой: читает, решает, показывает пальцами
+    botSay(room, `Я глухая, записка у меня: резать нужно ${col} провод. Загадки: ${p.clues.map((c, i) => `${i + 1}) ${c.text}`).join(' ')}`, 600, g.deafId);
+    botSay(room, `Я дальтоник и вижу бомбу. Бирки слева направо: ${bot.describeWires(p)}. Покажи пальцами, какой резать.`, 600, g.defuserId);
+  }
+}
+function bot3OnChat(room, msg) {
+  const g = room.game, hid = humanOf(room);
+  if (room.phase !== 'playing' || !g || g.done) { if (room.phase === 'lobby') botSay(room, 'Нажми «Начать» — и операция пойдёт!'); return; }
+  const p = g.puz;
+  if (hid === g.defuserId) {
+    const lay = bot.parseLayout(msg.text);
+    if (lay && !lay.partial && !lay.ambiguous) {
+      room.botLayout = lay.layout;
+      const sol = bot.solveFromLayout(p, lay.layout);
+      if (sol.pos !== undefined) {
+        setTimeout(() => { if (room.game === g && !g.done) bot3Show(room, sol.pos); }, 1500);
+        botSay(room, `Рекс слышит и показывает пальцами: провод №${sol.pos + 1}. Режь!`, 300, g.muteId);
+      } else botSay(room, 'Не сходится с загадками — проверь бирки слева направо.', 400, g.deafId);
+    } else botSay(room, 'Не разобрала бирки. Скажи: слева направо — круг, квадрат, треугольник.', 400, g.deafId);
+  } else if (hid === g.deafId) {
+    if (!room.botHeard && msg.text.length >= 10) {
+      room.botHeard = true;
+      setTimeout(() => { if (room.game === g && !g.done) { bot3Show(room, p.targetPos); bot3Cutter(room, p.targetPos); } }, 1800);
+    }
+  }
+}
+function bot3OnGesture(room, pos) {
+  const g = room.game;
+  if (!g || g.done || room.mode !== 3 || !room.bot) return;
+  if (pos < 0) { clearTimeout(room.botPending?.timer); room.botPending = null; return; }
+  botSay(room, `Вижу ${pos + 1} пальц${pos === 0 ? 'ец' : 'а'} — режу провод №${pos + 1} через 3 секунды.`, 200, g.defuserId);
+  bot3Cutter(room, pos);
 }
 
 async function botGeneral(room, role, text) {
@@ -722,6 +824,7 @@ async function botGeneral(room, role, text) {
 }
 
 async function botOnChat(room, msg) {
+  if (room.mode === 3) { bot3OnChat(room, msg); return; }
   try {
     const g = room.game;
     const playing = g && !g.done && room.phase === 'playing';
@@ -775,24 +878,41 @@ H['friend.search'] = (c, u, m) => {
   const list = [];
   for (const x of Object.values(db.users)) {
     if (x.id === u.id || !x.nick.toLowerCase().includes(q)) continue;
-    list.push({ id: x.id, nick: x.nick, rel: relation(u, x) });
+    list.push({ id: x.id, pid: x.pid, nick: x.nick, rel: relation(u, x) });
     if (list.length >= 10) break;
   }
   c.send({ t: 'friend.results', list });
 };
 
-H['friend.add'] = (c, u, m) => {
-  const x = db.users[m.id];
-  if (!x || x.id === u.id) return;
+const sendRequest = (u, x) => {
   const rel = relation(u, x);
-  if (rel === 'friend' || rel === 'outgoing') return;
-  if (rel === 'incoming') { makeFriends(u, x); }
+  if (rel === 'friend') return toast(u.id, `${x.nick} уже у вас в друзьях.`);
+  if (rel === 'outgoing') return toast(u.id, `Заявка для ${x.nick} уже отправлена.`);
+  if (rel === 'incoming') { makeFriends(u, x); sendTo(x.id, { t: 'notice', msg: `${u.nick} принял(а) вашу заявку` }); toast(u.id, `Теперь вы с ${x.nick} друзья`); }
   else {
     if (x.incoming.length >= 50) return toast(u.id, 'У этого игрока слишком много заявок.');
     u.outgoing.push(x.id); x.incoming.push(u.id);
-    sendTo(x.id, { t: 'notice', msg: `${u.nick} хочет добавить вас в друзья` });
+    sendTo(x.id, { t: 'friend.req', from: publicUser(u) });
+    sendTo(u.id, { t: 'notice', msg: `Заявка отправлена: ${x.nick}` });
   }
   save(); pushFriends(u.id); pushFriends(x.id);
+  return undefined;
+};
+
+H['friend.addid'] = (c, u, m) => {
+  if (limited(`fid:${u.id}`, 20, 60000)) return toast(u.id, 'Слишком много попыток. Подождите минуту.');
+  const pid = normPid(m.pid);
+  if (pid.length < 5 || pid.length > 8) return toast(u.id, 'Введите ID целиком, например 4829157 или G583920.');
+  const x = db.users[pidIndex.get(pid)];
+  if (!x) return toast(u.id, `Игрок с ID ${pid} не найден. Проверьте ID: у гостей он меняется при каждом новом входе.`);
+  if (x.id === u.id) return toast(u.id, 'Это ваш собственный ID 🙂');
+  return sendRequest(u, x);
+};
+
+H['friend.add'] = (c, u, m) => {
+  const x = db.users[m.id];
+  if (!x || x.id === u.id) return;
+  sendRequest(u, x);
   c.send({ t: 'friend.results', list: [] });
 };
 
@@ -841,21 +961,48 @@ H['dm.history'] = (c, u, m) => {
   c.send({ t: 'dm.history', with: x.id, list: db.dms[dmKey(u.id, x.id)] || [] });
 };
 
-H['room.create'] = (c, u) => {
+H['room.create'] = (c, u, m) => {
+  if (limited(`rc:${u.id}`, 10, 60000)) return toast(u.id, 'Слишком часто создаёте комнаты. Подождите минуту.');
+  const name = cleanText(m.name, 24);
+  if (name && name.length < 3) return toast(u.id, 'Название комнаты — от 3 до 24 символов.');
   if (userRoom.has(u.id)) leaveRoom(u.id, { silent: true });
-  const room = createRoom(u);
+  const room = createRoom(u, { name, isPublic: !!m.public, mode: Number(m.mode) });
   pushFriends(u.id);
   for (const f of u.friends) pushFriends(f);
   broadcastRoom(room);
   c.send({ t: 'chat.history', list: [] });
+  return undefined;
 };
+
+// Список комнат: открытые комнаты в лобби с одним игроком. Закрытая комната находится только по точному ID (коду).
+H['rooms.list'] = (c, u, m) => {
+  if (limited(`rl:${u.id}`, 40, 60000)) return;
+  const q = cleanText(m.q, 24).toLowerCase();
+  const key = q.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const out = [];
+  for (const r of rooms.values()) {
+    if (r.bot || r.players.includes(u.id)) continue;
+    const host = U(r.host);
+    const joinable = r.phase === 'lobby' && r.players.length < r.mode;
+    const exactId = key && (r.code === key || host?.pid === key);
+    let match;
+    if (!q) match = r.public && joinable;
+    else if (exactId) match = true;
+    else match = r.public && joinable && (r.name.toLowerCase().includes(q) || (key.length >= 2 && r.code.startsWith(key)) || host?.nick.toLowerCase().includes(q));
+    if (!match) continue;
+    out.push({ code: r.code, name: r.name, public: !!r.public, joinable, phase: r.phase, players: r.players.length, max: r.mode, time: r.settings.time, host: { nick: host?.nick, pid: host?.pid }, created: r.created });
+  }
+  out.sort((a, b) => Number(b.joinable) - Number(a.joinable) || b.created - a.created);
+  c.send({ t: 'rooms.list', q: m.q || '', list: out.slice(0, 30) });
+};
+
 
 function joinRoom(c, u, code) {
   code = cleanText(code, 8).toUpperCase();
   const room = rooms.get(code);
   if (!room) return toast(u.id, 'Комната не найдена. Проверьте код.');
   if (!room.players.includes(u.id)) {
-    if (room.players.length >= 2) return toast(u.id, 'В комнате уже двое.');
+    if (room.players.length >= room.mode) return toast(u.id, room.mode === 3 ? 'В комнате уже трое.' : 'В комнате уже двое.');
     if (userRoom.has(u.id)) leaveRoom(u.id, { silent: true });
     room.players.push(u.id);
     userRoom.set(u.id, code);
@@ -863,7 +1010,7 @@ function joinRoom(c, u, code) {
     for (const f of u.friends) pushFriends(f);
   }
   broadcastRoom(room);
-  c.send({ t: 'chat.history', list: room.chat });
+  c.send({ t: 'chat.history', list: chatFor(room, u.id) });
   if (room.phase === 'playing' && room.game && !room.game.done) c.send(rolePayload(room, u.id));
   return undefined;
 }
@@ -881,6 +1028,18 @@ H['room.bot'] = (c, u) => {
   botSay(room, 'Привет! Я Лиса, буду твоим напарником. Нажми «Начать». Со мной можно говорить голосом (🎤) или писать — я отвечаю текстом.');
 };
 
+H['room.bot3'] = (c, u) => {
+  if (userRoom.has(u.id)) leaveRoom(u.id, { silent: true });
+  const room = createRoom(u, { mode: 3, name: 'Игра с ботами' });
+  room.bot = true;
+  room.players.push(BOT_ID, BOT2_ID);
+  pushFriends(u.id);
+  for (const f of u.friends) pushFriends(f);
+  broadcastRoom(room);
+  c.send({ t: 'chat.history', list: [] });
+  botSay(room, 'Привет! Нас трое: ты, я (Лиса) и Рекс. Роли выдаются случайно: глухой, немой, дальтоник. Нажми «Начать».');
+};
+
 H['room.leave'] = (c, u) => leaveRoom(u.id);
 
 const myRoom = (u) => rooms.get(userRoom.get(u.id));
@@ -888,23 +1047,34 @@ const myRoom = (u) => rooms.get(userRoom.get(u.id));
 H['room.settings'] = (c, u, m) => {
   const room = myRoom(u);
   if (!room || room.host !== u.id || room.phase !== 'lobby') return;
-  const time = Number(m.time);
-  if (!ROUND_TIMES.includes(time)) return;
-  room.settings.time = time;
+  if (m.time !== undefined) {
+    const time = Number(m.time);
+    if (!ROUND_TIMES.includes(time)) return;
+    room.settings.time = time;
+  }
+  if (m.mode !== undefined && !room.bot) {
+    const mode = Number(m.mode);
+    if ((mode === 2 || mode === 3) && room.players.length <= mode) room.mode = mode;
+  }
+  if (m.public !== undefined && !room.bot) room.public = !!m.public;
+  if (m.name !== undefined) {
+    const name = cleanText(m.name, 24);
+    if (name.length >= 3) room.name = name;
+  }
   broadcastRoom(room);
 };
 
 H['room.start'] = (c, u) => {
   const room = myRoom(u);
   if (!room || room.host !== u.id || room.phase !== 'lobby') return;
-  if (room.players.length < 2) return toast(u.id, 'Нужен второй игрок — отправьте ему код или пригласите друга.');
-  if (!startRound(room)) toast(u.id, 'Оба игрока должны быть онлайн.');
+  if (room.players.length < room.mode) return toast(u.id, room.mode === 3 ? `Нужно трое игроков (сейчас ${room.players.length}) — отправьте код или пригласите друзей.` : 'Нужен второй игрок — отправьте ему код или пригласите друга.');
+  if (!startRound(room)) toast(u.id, 'Все игроки должны быть онлайн.');
 };
 
 H['room.next'] = (c, u) => {
   const room = myRoom(u);
   if (!room || room.phase !== 'result') return;
-  if (!startRound(room)) toast(u.id, 'Оба игрока должны быть онлайн.');
+  if (!startRound(room)) toast(u.id, 'Все игроки должны быть онлайн.');
 };
 
 H['room.lobby'] = (c, u) => {
@@ -915,24 +1085,37 @@ H['room.lobby'] = (c, u) => {
 };
 
 H['room.invite'] = (c, u, m) => {
-  const x = db.users[m.friendId];
-  if (!x || !u.friends.includes(x.id)) return;
+  const x = db.users[m.friendId] || db.users[pidIndex.get(normPid(m.pid))];
+  if (!x) return toast(u.id, 'Игрок с таким ID не найден.');
+  if (x.id === u.id) return toast(u.id, 'Это ваш собственный ID 🙂');
+  if (limited(`inv:${u.id}`, 12, 60000)) return toast(u.id, 'Слишком много приглашений. Подождите минуту.');
   let room = myRoom(u);
-  if (!room) { room = createRoom(u); broadcastRoom(room); c.send({ t: 'chat.history', list: [] }); }
-  if (room.players.length >= 2) return toast(u.id, 'В комнате уже двое.');
+  if (!room) { room = createRoom(u); broadcastRoom(room); c.send({ t: 'chat.history', list: [] }); pushFriends(u.id); for (const f of u.friends) pushFriends(f); }
+  if (room.bot) return toast(u.id, 'Это комната с ботом.');
+  if (room.players.length >= room.mode) return toast(u.id, 'Комната заполнена.');
   if (!conns.has(x.id)) return toast(u.id, `${x.nick} сейчас не в сети.`);
-  sendTo(x.id, { t: 'invite', from: publicUser(u), code: room.code });
-  c.send({ t: 'notice', msg: `Приглашение отправлено: ${x.nick}` });
+  if (userRoom.has(x.id)) return toast(u.id, `${x.nick} сейчас в другой комнате.`);
+  sendTo(x.id, { t: 'invite', from: publicUser(u), code: room.code, friend: u.friends.includes(x.id) });
+  c.send({ t: 'invite.sent', to: publicUser(x) });
+  return undefined;
 };
 
+// В режиме на троих глухой не читает чат, а немой не пишет — во время раунда.
+const chatFor = (room, uid) => (room.mode === 3 && room.phase === 'playing' && room.game && room.game.deafId === uid ? room.chat.filter((m) => m.from === uid) : room.chat);
 H['chat'] = (c, u, m) => {
   const room = myRoom(u);
   const text = cleanText(m.text, 300);
   if (!room || !text) return;
+  const g = room.game;
+  const live = room.mode === 3 && room.phase === 'playing' && g && !g.done;
+  if (live && g.muteId === u.id) return toast(u.id, 'Вы немой — писать в чат нельзя. Показывайте жестами!');
   const msg = { from: u.id, nick: u.nick, text, ts: Date.now(), voice: !!m.voice };
   room.chat.push(msg);
   if (room.chat.length > 100) room.chat.shift();
-  for (const id of room.players) sendTo(id, { t: 'chat', msg });
+  for (const id of room.players) {
+    if (live && g.deafId === id && id !== u.id) continue;
+    sendTo(id, { t: 'chat', msg });
+  }
   if (room.bot) botOnChat(room, msg);
 };
 
@@ -948,8 +1131,75 @@ H['game.cut'] = (c, u, m) => {
 H['rtc'] = (c, u, m) => {
   const room = myRoom(u);
   if (!room || !m.data || typeof m.data !== 'object') return;
-  const other = partnerOf(room, u.id);
-  if (other) sendTo(other, { t: 'rtc', data: m.data });
+  let other = null;
+  if (m.to) { if (room.players.includes(m.to) && m.to !== u.id) other = m.to; } else other = partnerOf(room, u.id);
+  if (other) sendTo(other, { t: 'rtc', from: u.id, data: m.data });
+};
+
+// Немой показывает провод: -1 — опустить руку, 0..2 — номер провода слева направо.
+H['gesture'] = (c, u, m) => {
+  const room = myRoom(u);
+  const g = room?.game;
+  if (!g || g.done || room.phase !== 'playing' || room.mode !== 3 || g.muteId !== u.id) return;
+  const pos = Number(m.pos);
+  if (![-1, 0, 1, 2].includes(pos)) return;
+  g.gesture = pos;
+  for (const id of room.players) if (id !== u.id) sendTo(id, { t: 'gesture', pos });
+  if (room.bot) bot3OnGesture(room, pos);
+};
+
+// Поворот головы (камера игрока) — другим в комнате.
+H['look'] = (c, u, m) => {
+  const room = myRoom(u);
+  if (!room || room.mode !== 3) return;
+  const yaw = Math.max(-3.2, Math.min(3.2, Number(m.yaw) || 0));
+  const pitch = Math.max(-1.2, Math.min(1.2, Number(m.pitch) || 0));
+  for (const id of room.players) if (id !== u.id) sendTo(id, { t: 'look', id: u.id, yaw, pitch });
+};
+
+// Окно «Все комнаты»: вообще все комнаты игроков (кроме ботов). Код отдаём только открытым.
+H['rooms.all'] = (c, u) => {
+  if (limited(`ra:${u.id}`, 60, 60000)) return;
+  const out = [];
+  for (const r of rooms.values()) {
+    if (r.bot) continue;
+    const host = U(r.host);
+    const joinable = r.phase === 'lobby' && r.players.length < r.mode && !r.players.includes(u.id);
+    out.push({
+      code: r.public ? r.code : null, name: r.name, public: !!r.public, joinable: joinable && r.public, phase: r.phase,
+      players: r.players.length, max: r.mode, time: r.settings.time, host: { nick: host?.nick, pid: host?.pid }, mine: r.players.includes(u.id), created: r.created,
+    });
+  }
+  out.sort((a, b) => Number(b.joinable) - Number(a.joinable) || b.created - a.created);
+  c.send({ t: 'rooms.all', list: out.slice(0, 100), total: out.length });
+};
+
+// ICE-серверы для WebRTC. TURN включается переменными TURN_URLS / TURN_USERNAME / TURN_CREDENTIAL.
+function iceServers() {
+  const list = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+  if (process.env.TURN_URLS) list.push({ urls: process.env.TURN_URLS.split(',').map((x) => x.trim()), username: process.env.TURN_USERNAME || '', credential: process.env.TURN_CREDENTIAL || '' });
+  return list;
+}
+H['ice'] = (c) => c.send({ t: 'ice', servers: iceServers() });
+
+// Сюжет: прогресс хранится на сервере (JSON до 5 КБ), чтобы не пропадал при смене устройства.
+H['story.save'] = (c, u, m) => {
+  if (limited(`ss:${u.id}`, 30, 60000)) return;
+  if (typeof m.data !== 'string' || m.data.length > 5000) return;
+  try { const o = JSON.parse(m.data); if (!o || typeof o !== 'object' || Array.isArray(o)) return; } catch { return; }
+  u.story = m.data;
+  save();
+};
+// Надетая косметика видна другим игрокам. Принимаем только ID из известного набора.
+const COS_OK = { hat: /^hat_(cap|beret|beanie|cowboy|helmet|top)$/, glasses: /^gl_(none|shades|round|visor)$/, uniform: /^un_(navy|black|desert|forest|crimson)$/ };
+H['cosmetic'] = (c, u, m) => {
+  if (limited(`cs:${u.id}`, 30, 60000)) return;
+  const cos = {};
+  for (const [k, re] of Object.entries(COS_OK)) if (typeof m[k] === 'string' && re.test(m[k])) cos[k] = m[k];
+  u.cos = cos;
+  save();
+  const room = myRoom(u);
+  if (room && room.phase === 'lobby') broadcastRoom(room);
 };
 
 H['ping'] = (c) => c.send({ t: 'pong' });
