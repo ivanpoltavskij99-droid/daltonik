@@ -18,6 +18,7 @@ const FLAT_ALLOWED = new Set(['/index.html', '/app.js', '/scenes.js', '/offline.
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
 const YANDEX_CLIENT_ID = process.env.YANDEX_CLIENT_ID || '';
+const VK_CLIENT_ID = process.env.VK_CLIENT_ID || '';
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
 const scrypt = promisify(crypto.scrypt);
 
@@ -176,9 +177,20 @@ async function hashPassword(password, saltHex) {
   return { salt: salt.toString('hex'), hash: key.toString('hex') };
 }
 
-function oauthLogin({ provider, subject, email, emailVerified, displayName }) {
+const bearer = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
+function oauthLogin({ provider, subject, email, emailVerified, displayName, guest }) {
   let uid = providerIndex.get(`${provider}:${subject}`);
   let u = uid ? db.users[uid] : null;
+  // Гость нажал «войти через …» впервые: превращаем его в постоянный аккаунт — прогресс и друзья сохраняются.
+  if (!u && guest && guest.guest) {
+    guest.providers = { ...(guest.providers || {}), [provider]: subject };
+    guest.guest = false;
+    if (email && emailVerified && !emailIndex.has(email)) { guest.email = email; guest.emailVerified = true; }
+    pidIndex.delete(guest.pid); guest.pid = newPid(false);
+    reindex(); save();
+    pushFriendsToFriends(guest);
+    return guest;
+  }
   if (!u && email && emailVerified) {
     const byMail = emailIndex.get(email);
     if (byMail) {
@@ -202,7 +214,7 @@ async function handleApi(req, res, url) {
   const ip = clientIp(req);
 
   if (route === 'GET /api/config') {
-    return json(res, 200, { google: GOOGLE_CLIENT_ID || null, yandex: YANDEX_CLIENT_ID || null });
+    return json(res, 200, { google: GOOGLE_CLIENT_ID || null, yandex: YANDEX_CLIENT_ID || null, vk: VK_CLIENT_ID || null });
   }
 
   if (route === 'POST /api/register') {
@@ -249,6 +261,7 @@ async function handleApi(req, res, url) {
     const u = oauthLogin({
       provider: 'google', subject: String(info.sub), email: String(info.email || '').toLowerCase(),
       emailVerified: info.email_verified === true || info.email_verified === 'true', displayName: info.given_name || info.name,
+      guest: userFromToken(bearer(req)),
     });
     return json(res, 200, { token: newSession(u.id), me: meOf(u) });
   }
@@ -265,6 +278,34 @@ async function handleApi(req, res, url) {
     const u = oauthLogin({
       provider: 'yandex', subject: String(info.id), email: String(info.default_email || '').toLowerCase(),
       emailVerified: !!info.default_email, displayName: info.first_name || info.display_name || info.login,
+      guest: userFromToken(bearer(req)),
+    });
+    return json(res, 200, { token: newSession(u.id), me: meOf(u) });
+  }
+
+  if (route === 'POST /api/auth/vk') {
+    if (!VK_CLIENT_ID) return json(res, 501, { error: 'Вход через VK не настроен на сервере.' });
+    if (limited(`oauth:${ip}`, 30, 10 * 60 * 1000)) return json(res, 429, { error: 'Слишком много попыток.' });
+    const b = await readJson(req);
+    const form = (o) => new URLSearchParams(o).toString();
+    const tr = await fetch('https://id.vk.com/oauth2/auth', {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form({ grant_type: 'authorization_code', code: String(b.code || ''), code_verifier: String(b.code_verifier || ''),
+        client_id: VK_CLIENT_ID, device_id: String(b.device_id || ''), redirect_uri: String(b.redirect_uri || ''), state: String(b.state || '') }),
+    });
+    const tj = await tr.json().catch(() => ({}));
+    if (!tr.ok || !tj.access_token) return json(res, 401, { error: 'VK отклонил вход.' });
+    const ur = await fetch('https://id.vk.com/oauth2/user_info', {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form({ client_id: VK_CLIENT_ID, access_token: tj.access_token }),
+    });
+    const uj = await ur.json().catch(() => ({}));
+    const info = uj.user;
+    if (!ur.ok || !info || !info.user_id) return json(res, 401, { error: 'VK не отдал данные профиля.' });
+    const u = oauthLogin({
+      provider: 'vk', subject: String(info.user_id), email: String(info.email || '').toLowerCase(),
+      emailVerified: !!info.email, displayName: info.first_name || 'vk',
+      guest: userFromToken(bearer(req)),
     });
     return json(res, 200, { token: newSession(u.id), me: meOf(u) });
   }
@@ -1176,7 +1217,12 @@ H['rooms.all'] = (c, u) => {
 
 // ICE-серверы для WebRTC. TURN включается переменными TURN_URLS / TURN_USERNAME / TURN_CREDENTIAL.
 function iceServers() {
-  const list = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+  const list = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+  // Запасной общедоступный TURN-ретранслятор: без него голос часто не проходит через мобильный интернет.
+  // Свой TURN (надёжнее) задаётся TURN_URLS/TURN_USERNAME/TURN_CREDENTIAL; PUBLIC_TURN=0 отключает запасной.
+  if (!process.env.TURN_URLS && process.env.PUBLIC_TURN !== '0') {
+    list.push({ urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'turn:openrelay.metered.ca:443?transport=tcp', 'turns:openrelay.metered.ca:443?transport=tcp'], username: 'openrelayproject', credential: 'openrelayproject' });
+  }
   if (process.env.TURN_URLS) list.push({ urls: process.env.TURN_URLS.split(',').map((x) => x.trim()), username: process.env.TURN_USERNAME || '', credential: process.env.TURN_CREDENTIAL || '' });
   return list;
 }

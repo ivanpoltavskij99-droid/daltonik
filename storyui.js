@@ -63,7 +63,7 @@ export function createStoryUI(ctx) {
   function hideModal() { $('#story-modal').classList.add('hidden'); }
 
   // ───────────── штаб ─────────────
-  const ICON = { bomb: '💣 Бомба', dig: '📡 Поле', drive: '🚓 Вызов', interrogate: '🕵 Допрос' };
+  const ICON = { bomb: '💣 Бомба', dig: '📡 Поле', drive: '🚓 Вызов', route: '🛣 Маршрут', mountain: '⛰ Перевал', interrogate: '🕵 Допрос' };
   function open() {
     stopTimers(); hideModal(); run = null;
     S.storyScreen = 'story'; S.storyPending = null;
@@ -163,7 +163,7 @@ export function createStoryUI(ctx) {
     hideModal(); stopTimers();
     if (st.type === 'bomb') startDefuse((ok, outcome) => finishStep(ok, ok ? 1 : L.explosionShare(P), ok ? '' : (outcome === 'timeout' ? 'Время вышло.' : 'Бомба взорвалась.')), 'Бомба! Работаете в паре с ботом Лисой: она на связи в чате.');
     else if (st.type === 'dig') startDig(st);
-    else if (st.type === 'drive') startDrive(st);
+    else if (st.type === 'drive' || st.type === 'route' || st.type === 'mountain') startDrive(st);
     else startQuiz(st);
   }
   function finishStep(ok, share, note = '') {
@@ -246,6 +246,11 @@ export function createStoryUI(ctx) {
     $('#fd-hint').classList.remove('hidden');
     later(() => $('#fd-hint').classList.add('hidden'), 9000);
     stage.onFind = (it) => onFind(it, stage);
+    if (!resume) {
+      d.end = Date.now() + (step.time + 12) * 1000;
+      hookCine(stage, () => { d.end = Date.now() + step.time * 1000; });
+      stage.playCine(stage.introShots(['Заброшенное поле. Где-то здесь закладка.', 'Металлоискатель включён. Идите медленно.']));
+    }
     const hud = () => {
       const left = Math.max(0, Math.ceil((d.end - Date.now()) / 1000));
       $('#fd-timer').textContent = `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
@@ -278,69 +283,155 @@ export function createStoryUI(ctx) {
     }
   }
 
-  // ───────────── вызовы на машине ─────────────
+  // ───────────── киновставки: чёрные полосы, субтитры, пропуск ─────────────
+  function cineUI(on, text) {
+    $('#cine').classList.toggle('hidden', !on);
+    if (on) $('#cine-text').textContent = text || '';
+    document.body.classList.toggle('cinema', !!on);
+  }
+  function hookCine(stage, onStart) {
+    stage.onCine = (on, text) => { cineUI(on, text); if (!on) onStart?.(); };
+    stage.onCineText = (text) => { const el = $('#cine-text'); el.classList.remove('show'); void el.offsetWidth; el.textContent = text || ''; el.classList.add('show'); };
+  }
+  $('#cine-skip').addEventListener('click', () => S.stage?.skipCine?.());
+
+  // ───────────── вызовы и трассы на машине ─────────────
+  const ARROW = { left: '↰', right: '↱', straight: '↑', uturn: '↩', arrive: '🏁' };
   function startDrive(step) {
     const seed = (Math.random() * 1e6) | 0 || 1;
-    const city = L.genCity(seed), { start, points } = L.pickCalls(seed, step.calls);
-    const d = { city, points, crashes: 0, idx: 0, end: Date.now() + step.time * 1000 };
+    const isMountain = step.type === 'mountain', isRoute = step.type === 'route' || isMountain;
+    const env = step.env || 'city', carId = step.car || (isMountain ? 'suv' : 'patrol');
+    let city = null, road = null, start = [0, 0], points;
+    if (isMountain) { road = L.genMountain(seed, { length: step.length, env, checkpoints: step.checkpoints }); points = road.checkpoints; }
+    else { city = L.genCity(seed); ({ start, points } = isRoute ? L.pickRoute(seed, step.legs) : L.pickCalls(seed, step.calls)); }
+    const d = { city, road, points, crashes: 0, idx: 0, started: false, end: Date.now() + (step.time + 40) * 1000 };
     run.drive = d;
+    let easy = true; try { easy = localStorage.getItem('drive:easy') !== '0'; } catch { /* ok */ }
     S.storyScreen = 'drive'; ctx.show('drive');
-    const stage = mount('DriveStage', { city, start, speedMul: L.carSpeed(P), calls: points });
+    const stage = mount('DriveStage', { env, city, road, start, car: carId, speedMul: L.carSpeed(P), calls: points, route: isRoute, L, easy, police: !isMountain && carId === 'patrol' });
     if (!stage) { later(() => finishStep(true, 0.5, 'Без 3D поездка пропущена: награда урезана.'), 300); return; }
+    const spec = L.CARS[carId];
     const gps = L.hasItem(P, 'gps');
-    $('#dr-canvas').classList.toggle('hidden', !gps);
     stage.onCrash = (n) => { d.crashes = n; toast('💥 Авария! Аккуратнее.', { ttl: 1500, err: true }); };
+    stage.onCam = (name) => { try { localStorage.setItem('drive:cam', name); } catch { /* ok */ } $('#dr-cam').textContent = ({ chase: '👁 Сзади', hood: '👁 Капот', cockpit: '👁 Салон' })[name]; };
+    stage.onCam('chase');
+    const syncMode = () => { $('#dr-mode').textContent = stage.easy ? '🅰 Помощь' : '🅼 Сам'; $('#dr-mode').title = stage.easy ? 'Помощь удержания полосы' : 'Без помощи'; };
+    syncMode();
+    $('#dr-mode').onclick = () => { stage.easy = !stage.easy; try { localStorage.setItem('drive:easy', stage.easy ? '1' : '0'); } catch { /* ok */ } syncMode(); toast(stage.easy ? 'Помощь включена: машина мягко держится полосы. Газ и тормоз — только вы.' : 'Помощь выключена: полностью сам.', { ttl: 2800 }); };
+    try { const cm = localStorage.getItem('drive:cam'); if (cm) for (let i = 0; i < 3 && stage.camNames[stage.camMode] !== cm; i++) stage.cycleCam(); } catch { /* ok */ }
+    $('#dr-cam').onclick = () => stage.cycleCam();
+    $('#dr-phone').classList.toggle('big', gps);
+    const cityLines = [`Диспетчер: «${run.m.title}. Все патрули — по местам.»`, `${spec.name}. Условия: ${L.ENVS[env].name}.`, 'Поехали!'];
+    const mtLines = [env === 'snow' ? 'Метель на перевале. Видимость — двадцать метров.' : 'Лесной перевал. Грунтовка после дождя.', `${spec.name}. Условия: ${L.ENVS[env].name}.`, 'Держитесь трассы. Вперёд!'];
+    hookCine(stage, () => { if (!d.started) { d.started = true; d.end = Date.now() + step.time * 1000; } });
+    stage.playCine(stage.introShots(isMountain ? mtLines : cityLines));
     stage.onArrive = (i, last) => {
       d.idx = i;
-      if (last) { const share = Math.max(0.6, 1 - d.crashes * 0.07); stopTimers(); finishStep(true, share, d.crashes ? `Аварий: ${d.crashes} — награда снижена.` : 'Приехали без единой царапины!'); }
-      else toast(`📍 Адрес ${i}/${points.length}. Едем к следующему.`, { ttl: 3000 });
+      if (last) {
+        const share = Math.max(0.6, 1 - d.crashes * 0.07);
+        const note = d.crashes ? `Аварий: ${d.crashes} — награда снижена.` : 'Приехали без единой царапины!';
+        stopTimers(); stage.autoStop = true;
+        stage.playCine(stage.outroShots(['Маршрут пройден.', isMountain ? 'Перевал позади.' : 'Диспетчер: «Отличная работа».']), { physics: true, onDone: () => finishStep(true, share, note) });
+      } else toast(isRoute ? `🏁 Точка ${i}/${points.length}` : `📍 Адрес ${i}/${points.length}. Едем к следующему.`, { ttl: 1800 });
     };
-    const bind = (id, down, up) => {
-      const el = $(id);
+    // ввод: кнопки, руль-ползунок, газ/тормоз/ручник
+    const bind = (el, down, up) => {
       const on = (e) => { e.preventDefault(); down(); }, off = (e) => { e.preventDefault(); up(); };
       el.onpointerdown = on; el.onpointerup = off; el.onpointerleave = off; el.onpointercancel = off;
     };
-    bind('#dr-l', () => { stage.input.steer = 1; }, () => { stage.input.steer = 0; });
-    bind('#dr-r', () => { stage.input.steer = -1; }, () => { stage.input.steer = 0; });
-    bind('#dr-gas', () => { stage.input.gas = 1; }, () => { stage.input.gas = 0; });
-    bind('#dr-brake', () => { stage.input.brake = 1; }, () => { stage.input.brake = 0; });
+    bind($('#dr-l'), () => { stage.input.steer = 1; }, () => { stage.input.steer = 0; });
+    bind($('#dr-r'), () => { stage.input.steer = -1; }, () => { stage.input.steer = 0; });
+    bind($('#dr-gas'), () => { stage.input.gas = 1; }, () => { stage.input.gas = 0; });
+    bind($('#dr-brake'), () => { stage.input.brake = 1; }, () => { stage.input.brake = 0; });
+    bind($('#dr-hand'), () => { stage.input.hand = 1; }, () => { stage.input.hand = 0; });
     $('#dr-siren').onclick = () => { stage.siren = !stage.siren; };
+    const wheel = $('#dr-wheel'); let wp = null;
+    const setWheel = (e) => {
+      const r = wheel.getBoundingClientRect(), v = Math.max(-1, Math.min(1, (e.clientX - (r.left + r.width / 2)) / (r.width / 2 * 0.85)));
+      stage.input.steer = -v; wheel.firstElementChild.style.transform = `rotate(${v * 100}deg)`;
+    };
+    wheel.onpointerdown = (e) => { e.preventDefault(); wp = e.pointerId; wheel.setPointerCapture?.(wp); setWheel(e); };
+    wheel.onpointermove = (e) => { if (wp === e.pointerId) setWheel(e); };
+    const wheelUp = (e) => { if (wp !== e.pointerId) return; wp = null; stage.input.steer = 0; wheel.firstElementChild.style.transform = 'rotate(0deg)'; };
+    wheel.onpointerup = wheelUp; wheel.onpointercancel = wheelUp;
+    const useWheel = () => false;
+    const syncCtl = () => { const w = useWheel(); $('#dr-wheel').classList.toggle('hidden', !w); $('#dr-steerbtns').classList.toggle('hidden', w); $('#dr-ctl').textContent = w ? '🎡 Руль' : '◀▶ Кнопки'; };
+    $('#dr-ctl').onclick = () => { try { localStorage.setItem('drive:ctl', useWheel() ? 'btn' : 'wheel'); } catch { /* ok */ } syncCtl(); };
+    syncCtl(); $('#dr-ctl').classList.add('hidden');
     const cv = $('#dr-canvas'), cx = cv.getContext('2d');
     const hud = () => {
       const left = Math.max(0, Math.ceil((d.end - Date.now()) / 1000));
       $('#dr-timer').textContent = `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
-      $('#dr-timer').classList.toggle('low', left < 20);
+      $('#dr-timer').classList.toggle('low', left < 20 && d.started);
       $('#dr-info').textContent = `📍 ${Math.min(d.idx + 1, points.length)}/${points.length} · 💥 ${d.crashes}`;
-      $('#dr-speed').textContent = `${Math.round(stage.speedKmh)} км/ч`;
-      const map = stage.getMap(), dst = map.dest;
-      if (dst) {
-        const dx = dst[0] - map.car.x, dz = dst[1] - map.car.z, dist = Math.hypot(dx, dz);
-        const ang = Math.atan2(dx, -dz); // 0 = север (−Z)
-        const names = ['север', 'северо-восток', 'восток', 'юго-восток', 'юг', 'юго-запад', 'запад', 'северо-запад'];
-        $('#dr-text').textContent = gps ? `${Math.round(dist)} м` : `Цель: ${Math.round(dist / 10) * 10} м на ${names[(Math.round(ang / (Math.PI / 4)) + 8) % 8]}`;
-      }
-      if (gps) {
-        const W = cv.width, sc = W / map.size;
-        cx.clearRect(0, 0, W, W); cx.fillStyle = 'rgba(10,12,14,0.78)'; cx.fillRect(0, 0, W, W);
-        cx.strokeStyle = 'rgba(190,200,210,0.35)'; cx.lineWidth = 2;
-        for (let i = 0; i <= L.CITY.n; i++) { const p = i * L.CITY.pitch * sc; cx.beginPath(); cx.moveTo(p, 0); cx.lineTo(p, W); cx.moveTo(0, p); cx.lineTo(W, p); cx.stroke(); }
-        if (dst) { cx.fillStyle = '#ffb020'; cx.beginPath(); cx.arc(dst[0] * sc, dst[1] * sc, 6 + 2 * Math.sin(Date.now() / 200), 0, 7); cx.fill(); }
-        cx.save(); cx.translate(map.car.x * sc, map.car.z * sc); cx.rotate(Math.PI - map.car.h); cx.fillStyle = '#fff'; cx.beginPath(); cx.moveTo(0, -7); cx.lineTo(5, 6); cx.lineTo(-5, 6); cx.closePath(); cx.fill(); cx.restore();
-      }
-      if (left <= 0) { stopTimers(); finishStep(false, 0, 'Вы не успели на вызов.'); }
+      $('#dr-speed').textContent = `${Math.round(stage.speedKmh)}`;
+      $('#dr-gear').textContent = stage.speedKmh < 1 ? 'N' : `${stage.gear}`;
+      $('#dr-rpm').style.width = `${Math.round((stage.rpm || 0) * 100)}%`;
+      $('#dr-rpm').style.background = stage.rpm > 0.88 ? '#ff4b32' : '#4be08a';
+      const map = stage.getMap(), hint = map.nav?.hint || { turn: 'straight', text: '', turnDist: 0, total: 0 };
+      $('#ph-arrow').textContent = ARROW[hint.turn] || '↑';
+      $('#ph-dist').textContent = hint.turn === 'arrive' ? 'Финиш' : hint.turn === 'straight' ? `${Math.round(hint.total / 10) * 10} м` : `${Math.max(5, Math.round(hint.turnDist / 5) * 5)} м`;
+      $('#ph-text').textContent = hint.text;
+      const mps = Math.max(8, stage.speedKmh / 3.6);
+      const eta = Math.round(hint.total / mps);
+      $('#ph-eta').textContent = `Осталось ${Math.round(hint.total)} м · ${Math.floor(eta / 60)}:${String(eta % 60).padStart(2, '0')}`;
+      drawNav(cx, cv, map, gps);
+      if (d.started && left <= 0) { stopTimers(); finishStep(false, 0, 'Вы не успели.'); }
     };
-    hud(); every(hud, 120);
+    hud(); every(hud, 70);
+  }
+  /** Экран навигатора: карта «по курсу» (вверху — направление движения), маршрут жёлтым, контрольные точки. */
+  function drawNav(cx, cv, map, gps) {
+    const W = cv.width, H = cv.height, car = map.car, c = Math.cos(car.h), s = Math.sin(car.h);
+    const R = (map.env === 'city' ? (gps ? 170 : 120) : (gps ? 240 : 170)) * (1 + Math.min(0.5, Math.hypot(car.vx, car.vz) / 80));
+    const sc = W / (2 * R), ox = W / 2, oy = H * 0.7;
+    const P = (x, z) => { const dx = x - car.x, dz = z - car.z; return [ox - (dx * c - dz * s) * sc, oy - (dx * s + dz * c) * sc]; };
+    cx.clearRect(0, 0, W, H);
+    cx.fillStyle = map.env === 'snow' ? '#27323d' : '#161a20'; cx.fillRect(0, 0, W, H);
+    cx.lineCap = 'round'; cx.lineJoin = 'round';
+    if (map.env === 'city') {
+      const pitch = L.CITY.pitch, rw = 18 * sc;
+      cx.strokeStyle = '#3a414a'; cx.lineWidth = Math.max(3, rw);
+      const x0 = Math.floor((car.x - R * 1.4) / pitch), x1 = Math.ceil((car.x + R * 1.4) / pitch);
+      for (let i = x0; i <= x1; i++) { if (i < 0 || i > L.CITY.n) continue; const a = P(i * pitch, car.z - R * 1.6), b = P(i * pitch, car.z + R * 1.6); cx.beginPath(); cx.moveTo(...a); cx.lineTo(...b); cx.stroke(); }
+      const z0 = Math.floor((car.z - R * 1.4) / pitch), z1 = Math.ceil((car.z + R * 1.4) / pitch);
+      for (let j = z0; j <= z1; j++) { if (j < 0 || j > L.CITY.n) continue; const a = P(car.x - R * 1.6, j * pitch), b = P(car.x + R * 1.6, j * pitch); cx.beginPath(); cx.moveTo(...a); cx.lineTo(...b); cx.stroke(); }
+    } else if (map.road) {
+      const Pt = map.road.path; const hw = map.road.width;
+      cx.strokeStyle = '#444c56'; cx.lineWidth = Math.max(4, hw * sc * 1.1);
+      cx.beginPath(); let started = false;
+      for (let i = 0; i < Pt.length; i++) { if (Math.hypot(Pt[i][0] - car.x, Pt[i][1] - car.z) > R * 1.8) { started = false; continue; } const p = P(Pt[i][0], Pt[i][1]); if (!started) { cx.moveTo(...p); started = true; } else cx.lineTo(...p); }
+      cx.stroke();
+    }
+    // маршрут
+    const path = map.nav?.path || [];
+    if (path.length > 1) {
+      cx.strokeStyle = '#ffb020'; cx.lineWidth = Math.max(3, 5); cx.shadowColor = '#ffb020'; cx.shadowBlur = 6;
+      cx.beginPath(); path.forEach((q, i) => { const p = P(q[0], q[1]); if (i) cx.lineTo(...p); else cx.moveTo(...p); }); cx.stroke(); cx.shadowBlur = 0;
+    }
+    // цели
+    const flags = map.checkpoints ? map.checkpoints.slice(map.cpIdx) : (map.dest ? [map.dest] : []);
+    flags.forEach((q, i) => {
+      const p = P(q[0], q[1]); const pulse = i === 0 ? 1 + 0.25 * Math.sin(Date.now() / 200) : 0.7;
+      cx.fillStyle = i === 0 ? '#ffb020' : '#7a8896'; cx.beginPath(); cx.arc(Math.max(8, Math.min(W - 8, p[0])), Math.max(8, Math.min(H - 8, p[1])), 7 * pulse, 0, 7); cx.fill();
+      cx.fillStyle = '#10141a'; cx.font = 'bold 9px sans-serif'; cx.textAlign = 'center'; cx.fillText(String(map.cpIdx + i + 1), Math.max(8, Math.min(W - 8, p[0])), Math.max(8, Math.min(H - 8, p[1])) + 3);
+    });
+    // машина (всегда стрелка вверх)
+    cx.fillStyle = '#3aa0ff'; cx.strokeStyle = '#fff'; cx.lineWidth = 2;
+    cx.beginPath(); cx.moveTo(ox, oy - 11); cx.lineTo(ox + 8, oy + 9); cx.lineTo(ox, oy + 4); cx.lineTo(ox - 8, oy + 9); cx.closePath(); cx.fill(); cx.stroke();
   }
 
   // ───────────── допрос ─────────────
   let qz = null;
   function startQuiz(step) {
-    const c = L.CASE_BY_ID[step.caseId];
-    qz = { st: L.newInterrogation(step.caseId, { liedet: L.hasItem(P, 'liedet'), vest: L.hasItem(P, 'vest') }), selQ: null, selE: null, tab: 'ask', c };
+    const cid = step.caseId || L.pickCase(P, step.pool || 'any'); save();
+    const c = L.CASE_BY_ID[cid];
+    qz = { st: L.newInterrogation(cid, { liedet: L.hasItem(P, 'liedet'), vest: L.hasItem(P, 'vest') }), selQ: null, selE: null, tab: 'ask', c };
     S.storyScreen = 'quiz'; ctx.show('quiz');
-    mount('InterrogationStage', { suspect: c.suspect });
+    const qs = mount('InterrogationStage', { suspect: c.suspect });
     renderQuiz();
-    modal(`Дело: ${c.title}`, [c.intro, h('div', { class: 'st' }, `Подозреваемый: ${c.suspect.name}, ${c.suspect.age}. Вопросов: 6. Ловите ложь уликами. Три неверных довода — допрос сорван.`)], [{ label: 'Войти в допросную', cls: 'primary' }]);
+    const intro = () => modal(`Дело: ${c.title}`, [c.intro, h('div', { class: 'st' }, `Подозреваемый: ${c.suspect.name}, ${c.suspect.age}. Вопросов: 6. Ловите ложь уликами. Три неверных довода — допрос сорван.`)], [{ label: 'Войти в допросную', cls: 'primary' }]);
+    if (qs?.playCine) { hookCine(qs, intro); qs.playCine(qs.introShots(['Допросная. Лампа бьёт прямо в лицо.', 'Время задавать вопросы.'])); } else intro();
   }
   function mood(m, back = 3000) { S.stage?.setMood?.(m); if (m !== 'calm') later(() => S.stage?.setMood?.(L.confessed(qz.st) ? 'broken' : 'calm'), back); }
   function renderQuiz() {
@@ -353,23 +444,31 @@ export function createStoryUI(ctx) {
     if (!st.log.length) log.append(h('div', { class: 'st' }, 'Задайте первый вопрос. Следите за языком тела.'));
     const asked = c.questions.filter((q) => st.asked.includes(q.id));
     const left = c.questions.filter((q) => !st.asked.includes(q.id));
-    const ask = h('div', { class: 'qz-list' }, left.map((q) => h('button', { class: 'btn small', disabled: st.left <= 0 || st.done ? 'disabled' : false, onclick: () => doAsk(q.id) }, q.q)));
-    const ev = h('div', { class: 'qz-ev' },
-      h('div', { class: 'st' }, '1) Выберите ответ, 2) улику, 3) «Предъявить».'),
-      h('div', { class: 'qz-list' }, asked.map((q) => h('button', { class: `btn small${qz.selQ === q.id ? ' sel' : ''}${st.broken.includes(q.id) ? ' done' : ''}`, onclick: () => { qz.selQ = q.id; renderQuiz(); } }, `«${q.a.slice(0, 44)}${q.a.length > 44 ? '…' : ''}»`))),
-      h('div', { class: 'qz-list' }, c.evidence.map((e) => h('button', { class: `btn small${qz.selE === e.id ? ' sel' : ''}`, onclick: () => { qz.selE = e.id; renderQuiz(); } }, e.text))),
-      h('button', { class: 'btn primary', disabled: !(qz.selQ && qz.selE) || st.done ? 'disabled' : false, onclick: doPresent }, '📎 Предъявить улику'));
+    const dis = st.done ? 'disabled' : false;
+    const QICON = ['🕐', '🧰', '🔑', '💬', '📍', '💳', '👥', '❔'];
+    const ask = h('div', { class: 'qz-grid' }, left.length ? left.map((q, i) => h('button', { class: 'qb', disabled: st.left <= 0 || st.done ? 'disabled' : false, onclick: () => doAsk(q.id) }, h('i', {}, QICON[c.questions.indexOf(q) % QICON.length]), h('span', {}, q.q))) : h('div', { class: 'st' }, 'Все вопросы заданы.'));
+    const selA = asked.find((q) => q.id === qz.selQ);
+    const ev = h('div', { class: 'qz-evwrap' }, h('div', { class: 'qz-scroll' },
+      h('div', { class: 'qz-step' }, h('b', {}, '1'), ' Ответ'),
+      asked.length ? h('div', { class: 'qz-grid' }, asked.map((q) => h('button', { class: `qb${qz.selQ === q.id ? ' sel' : ''}${st.broken.includes(q.id) ? ' done' : ''}`, onclick: () => { qz.selQ = q.id; renderQuiz(); } }, h('i', {}, st.broken.includes(q.id) ? '✅' : '💬'), h('span', {}, `«${q.a.slice(0, 60)}${q.a.length > 60 ? '…' : ''}»`)))) : h('div', { class: 'st' }, 'Сначала задайте вопрос.'),
+      h('div', { class: 'qz-step' }, h('b', {}, '2'), ' Улика'),
+      h('div', { class: 'qz-grid' }, c.evidence.map((e, i) => h('button', { class: `qb ev${qz.selE === e.id ? ' sel' : ''}`, onclick: () => { qz.selE = e.id; renderQuiz(); } }, h('i', {}, ['📄', '🎥', '🧾', '🗣', '💳'][i % 5]), h('span', {}, e.text)))),
+      ), h('button', { class: 'btn primary qz-present', disabled: !(qz.selQ && qz.selE) || st.done ? 'disabled' : false, onclick: doPresent }, selA && qz.selE ? '📎 Предъявить улику' : '📎 Выберите ответ и улику'));
+    const info = h('div', { class: 'qz-info' },
+      h('div', { class: 'st' }, h('b', {}, c.suspect.name), `, ${c.suspect.age} лет`), h('p', {}, c.intro),
+      h('div', { class: 'st' }, `Ошибок: ${st.strikes}/${st.maxStrikes}. Осталось вопросов: ${st.left}.${c.guilty ? '' : ' Возможно, он невиновен.'}`));
     root.replaceChildren(
       h('div', { class: 'qz-top' },
         h('b', {}, `🕵 ${c.title}`), h('span', { class: 'pill' }, `Вопросов: ${st.left}`), h('span', { class: 'pill' }, `Ошибок: ${st.strikes}/${st.maxStrikes}`), h('span', { class: 'pill' }, `Опровергнуто: ${st.broken.length}${c.guilty ? `/${c.need}` : ''}`),
+        h('span', { class: 'qz-grow' }),
+        h('button', { class: 'btn small danger', onclick: () => confirmVerdict(true) }, '⚖ Виновен'), h('button', { class: 'btn small', onclick: () => confirmVerdict(false) }, '⚖ Невиновен'),
+        h('button', { class: 'btn small', title: 'Свернуть/развернуть меню', onclick: () => { qz.fold = !qz.fold; renderQuiz(); } }, qz.fold ? '▴ Меню' : '▾ Скрыть'),
         h('button', { class: 'btn small', onclick: abort }, '✕')),
       h('div', { class: 'qz-body' },
         h('div', { class: 'qz-col' }, log),
-        h('div', { class: 'qz-col qz-act' },
-          h('div', { class: 'seg' }, h('button', { class: qz.tab === 'ask' ? 'active' : '', onclick: () => { qz.tab = 'ask'; renderQuiz(); } }, '❓ Вопросы'), h('button', { class: qz.tab === 'ev' ? 'active' : '', onclick: () => { qz.tab = 'ev'; renderQuiz(); } }, '📎 Улики')),
-          qz.tab === 'ask' ? ask : ev)),
-      h('div', { class: 'qz-verdict' }, h('span', { class: 'st' }, 'Вердикт:'),
-        h('button', { class: 'btn danger', onclick: () => confirmVerdict(true) }, '⚖ Виновен'), h('button', { class: 'btn', onclick: () => confirmVerdict(false) }, '⚖ Невиновен')));
+        h('div', { class: `qz-col qz-act${qz.fold ? ' hidden' : ''}` },
+          h('div', { class: 'seg' }, h('button', { class: qz.tab === 'ask' ? 'active' : '', onclick: () => { qz.tab = 'ask'; renderQuiz(); } }, `❓ Вопросы ${st.left}`), h('button', { class: qz.tab === 'ev' ? 'active' : '', onclick: () => { qz.tab = 'ev'; renderQuiz(); } }, `📎 Улики ${c.evidence.length}`), h('button', { class: qz.tab === 'info' ? 'active' : '', onclick: () => { qz.tab = 'info'; renderQuiz(); } }, '📋 Дело')),
+          qz.tab === 'ask' ? ask : qz.tab === 'info' ? info : ev)));
     const lg = $('#qz-log'); if (lg) lg.scrollTop = lg.scrollHeight;
   }
   function doAsk(qid) {
@@ -400,5 +499,50 @@ export function createStoryUI(ctx) {
     finishStep(r.ok, r.share, text);
   }
 
-  return { open, close, load, save, onRoom, decorateResult, afterDefuse, pendingBomb, cutDelay, profile: () => P, reset() { stopTimers(); run = null; qz = null; S.storyPending = null; S.storyScreen = null; } };
+
+  // ───────────── секретное меню разработчика ─────────────
+  function dev() {
+    $('#dev-overlay')?.remove();
+    const act = (label, fn) => h('button', { class: 'btn small', onclick: () => { fn(); save(); status(); toast(`✔ ${label}`, { ttl: 1800 }); } }, label);
+    const info = h('div', { class: 'st', id: 'dev-info' });
+    const status = () => { info.textContent = `₽ ${P.money} · БТ ${P.bt} · пройдено миссий: ${P.done.length}/${L.MISSIONS.filter((m) => !m.free).length} · предметов: ${P.items.length} · косметики: ${P.cosOwned.length}`; };
+    const row = (title, ...btns) => h('div', { class: 'dev-row' }, h('b', {}, title), h('div', { class: 'dev-btns' }, btns));
+    const cases = L.CASES.map((c) => act(`${c.guilty ? '🔴' : '🟢'} ${c.title}`, () => { $('#dev-overlay')?.remove(); close(); run = { m: { id: 'dev', title: 'Тест допроса', reward: 0, steps: [{ type: 'interrogate', caseId: c.id }] }, i: 0, share: 1 }; startQuiz({ type: 'interrogate', caseId: c.id }); }));
+    const plot = () => { for (const m of L.MISSIONS) if (!m.free && !P.done.includes(m.id)) { P.done.push(m.id); P.money += m.reward || 0; P.bt += m.bt || 0; } P.stats.bombs += 5; P.stats.arrests += 3; };
+    const CMDS = {
+      plot: ['пройти весь сюжет', () => { plot(); return 'Сюжет пройден.'; }],
+      money: ['money N — дать N ₽', (a) => { const n = parseInt(a[0], 10); if (!Number.isFinite(n)) return 'Нужно число: money 5000'; P.money = Math.max(0, P.money + n); return `₽ ${P.money}`; }],
+      bt: ['bt N — дать N БТокинов', (a) => { const n = parseInt(a[0], 10); if (!Number.isFinite(n)) return 'Нужно число: bt 50'; P.bt = Math.max(0, P.bt + n); return `БТ ${P.bt}`; }],
+      items: ['выдать все предметы', () => { P.items = L.ITEMS.map((i) => i.id); return 'Все предметы выданы.'; }],
+      cosmetics: ['выдать всю косметику', () => { P.cosOwned = L.COSMETICS.map((c) => c.id); return 'Вся косметика выдана.'; }],
+      all: ['plot + items + cosmetics + 100000 ₽ + 100 БТ', () => { plot(); P.items = L.ITEMS.map((i) => i.id); P.cosOwned = L.COSMETICS.map((c) => c.id); P.money += 100000; P.bt += 100; return 'Всё выдано.'; }],
+      unlock: ['открыть следующую миссию', () => { const m = L.MISSIONS.find((x) => !x.free && !P.done.includes(x.id)); if (!m) return 'Все миссии уже пройдены.'; P.done.push(m.id); return `Пройдена: ${m.title}`; }],
+      reset: ['сбросить сюжет', () => { P.done = []; P.seen = []; return 'Сюжет сброшен.'; }],
+      wipe: ['wipe — стереть весь профиль (деньги, предметы, сюжет)', () => { const t = P.t; P = L.newProfile(); P.t = t; return 'Профиль сброшен.'; }],
+      case: ['case id — запустить допрос (id: ' + L.CASES.map((c) => c.id).join(', ') + ')', (a) => { const c = L.CASE_BY_ID[a[0]]; if (!c) return 'Нет такого дела. Список: ' + L.CASES.map((x) => x.id).join(', '); $('#dev-overlay')?.remove(); close(); run = { m: { id: 'dev', title: 'Тест допроса', reward: 0, steps: [{ type: 'interrogate', caseId: c.id }] }, i: 0, share: 1 }; startQuiz({ type: 'interrogate', caseId: c.id }); return ''; }],
+      help: ['список команд', () => Object.entries(CMDS).map(([k, v]) => `${k} — ${v[0]}`).join('\n')],
+    };
+    const out = h('pre', { class: 'dev-out' }, 'Введите команду и нажмите Enter. help — список команд.');
+    const runCmd = (txt) => {
+      const [name, ...args] = String(txt).trim().replace(/^\//, '').split(/\s+/); if (!name) return;
+      const c = CMDS[name.toLowerCase()];
+      if (!c) { out.textContent = `Неизвестная команда «${name}». Введите help.`; return; }
+      const res = c[1](args); save(); status(); out.textContent = res || 'ОК';
+    };
+    const inp = h('input', { class: 'dev-in', placeholder: 'команда: plot, money 5000, bt 10, all, help…', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' });
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { runCmd(inp.value); inp.value = ''; } });
+    const ov = h('div', { id: 'dev-overlay' }, h('div', { class: 'dev-box' },
+      h('div', { class: 'dev-head' }, h('h2', {}, '🛠 Меню разработчика'), h('button', { class: 'btn small', onclick: () => ov.remove() }, '✕ Закрыть')),
+      info,
+      h('div', { class: 'dev-cmd' }, inp, h('button', { class: 'btn small primary', onclick: () => { runCmd(inp.value); inp.value = ''; } }, '▶')), out,
+      row('Деньги ₽', act('+1 000', () => { P.money += 1000; }), act('+10 000', () => { P.money += 10000; }), act('+100 000', () => { P.money += 100000; }), act('+1 000 000', () => { P.money += 1000000; }), act('Обнулить', () => { P.money = 0; })),
+      row('БТокины', act('+10 БТ', () => { P.bt += 10; }), act('+100 БТ', () => { P.bt += 100; }), act('+1000 БТ', () => { P.bt += 1000; }), act('Обнулить', () => { P.bt = 0; })),
+      row('Сюжет', act('Пройти весь сюжет', () => { for (const m of L.MISSIONS) if (!m.free && !P.done.includes(m.id)) { P.done.push(m.id); P.money += m.reward || 0; P.bt += m.bt || 0; } P.stats.bombs += 5; P.stats.arrests += 3; }), act('Открыть следующую миссию', () => { const m = L.MISSIONS.find((x) => !x.free && !P.done.includes(x.id)); if (m) P.done.push(m.id); }), act('Сбросить сюжет', () => { P.done = []; P.seen = []; })),
+      row('Снаряжение', act('Все предметы', () => { P.items = L.ITEMS.map((i) => i.id); }), act('Вся косметика', () => { P.cosOwned = L.COSMETICS.map((c) => c.id); }), act('Забрать всё', () => { P.items = []; P.cosOwned = ['hat_cap', 'gl_none', 'un_navy']; })),
+      row('Допросы (запустить дело)', ...cases),
+    ));
+    document.body.append(ov); status();
+  }
+
+  return { dev, open, close, load, save, onRoom, decorateResult, afterDefuse, pendingBomb, cutDelay, profile: () => P, reset() { stopTimers(); run = null; qz = null; S.storyPending = null; S.storyScreen = null; } };
 }

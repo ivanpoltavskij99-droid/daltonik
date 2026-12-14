@@ -43,9 +43,8 @@
       <button class="btn big" id="btn-guest" type="button">👤 Играть как гость</button>
       <div class="divider"><span>или</span></div>
       <div class="oauth">
-        <div id="google-btn"></div>
-        <a id="yandex-btn" class="btn yandex hidden" href="#"><b>Я</b> Войти через Яндекс</a>
-        <p id="oauth-none" class="muted small hidden">Вход через Google/Яндекс включится, когда в настройках сервера появятся GOOGLE_CLIENT_ID / YANDEX_CLIENT_ID.</p>
+        <div id="oauth-box" class="oauth-box"></div>
+        <p id="oauth-none" class="muted small hidden">Вход через Google / Яндекс / VK включится, когда в настройках сервера появятся GOOGLE_CLIENT_ID, YANDEX_CLIENT_ID или VK_CLIENT_ID.</p>
       </div>
       <p id="auth-error" class="error"></p>
     </div>
@@ -53,75 +52,88 @@
 
   <!-- ───── Главное меню ───── -->
   <section id="screen-menu" class="screen hidden">
-    <header class="topbar">
-      <div class="logo small">ДАЛЬТОНИК</div>
-      <div class="spacer"></div>
-      <div class="me"><b id="me-nick"></b><span id="me-stats" class="muted small"></span></div>
-      <button class="idchip" id="btn-myid" title="Скопировать мой ID"><span class="muted">ID</span> <b id="my-pid">—</b> 📋</button>
-      <button class="btn small hidden" id="btn-upgrade">💾 Сохранить аккаунт</button>
-      <button class="icon-btn" id="btn-nick" title="Сменить ник">✎</button>
-      <button class="icon-btn q-btn" title="Качество графики">⚙</button>
-      <button class="icon-btn" id="btn-help" title="Как играть">?</button>
-      <button class="icon-btn" id="btn-mute" title="Звук">🔊</button>
-      <button class="icon-btn" id="btn-logout" title="Выйти">⏻</button>
-    </header>
-    <main class="menu-grid">
-      <div class="card play-card">
-        <div class="tabs" id="menu-tabs">
-          <button data-mt="play" class="active">🎮 Играть</button>
-          <button data-mt="rooms" id="tab-rooms">🌐 Комнаты</button>
-        </div>
-
-        <div id="mt-play">
-          <p class="muted">Играют двое, каждый на своём устройстве. Позовите друга кнопкой 🎮 справа или откройте вкладку «Комнаты».</p>
-          <button class="btn primary big" id="btn-bot">🤖 Играть с ботом Лисой</button>
-          <button class="btn big story-btn" id="btn-story">🎖 Сюжет: штаб, вызовы, допросы</button>
-          <button class="btn big" id="btn-bot3">🚓 Трое: я + боты Лиса и Рекс</button>
-          <p class="muted small">Лиса понимает текст и голос (🎤) и отвечает письменно.</p>
-          <div class="join-row">
-            <input id="join-code" maxlength="5" placeholder="ID комнаты" autocapitalize="characters" autocomplete="off">
-            <button class="btn" id="btn-join">Войти по ID</button>
-          </div>
-        </div>
-
-        <div id="mt-rooms" class="hidden">
-          <form id="rooms-search" class="inline-form">
-            <input id="rooms-q" placeholder="Название, ID комнаты или ID хозяина" maxlength="24" autocomplete="off">
-            <button class="btn" type="submit" title="Найти">🔍</button>
-            <button class="btn" type="button" id="rooms-refresh" title="Обновить">⟳</button>
-          </form>
-          <div id="rooms-list" class="rooms-list"></div>
-          <form id="room-create-form" class="room-create">
-            <div class="muted small">Создать свою комнату</div>
-            <input id="rc-name" placeholder="Название (3–24 символа)" maxlength="24" autocomplete="off">
-            <div class="row-between">
-              <div class="seg" id="rc-vis"><button type="button" data-v="1" class="active">Открытая</button><button type="button" data-v="0">Закрытая</button></div>
-              <div class="seg" id="rc-mode"><button type="button" data-m="2" class="active">👥 2</button><button type="button" data-m="3">🚓 3</button></div>
-              <button class="btn primary" type="submit">＋ Создать</button>
+    <div class="hud">
+      <header class="hud-top">
+        <div class="hud-title"><span class="hud-logo">ДАЛЬТОНИК</span><span class="hud-sub"><b id="me-nick"></b> <span id="me-stats"></span></span></div>
+        <div class="spacer"></div>
+        <button class="idchip" id="btn-myid" title="Скопировать мой ID"><span class="muted">ID</span> <b id="my-pid">—</b> 📋</button>
+      </header>
+      <div class="hud-body">
+        <nav class="hud-cats" id="hud-cats">
+          <button data-cat="play" class="active"><i>001</i>Играть</button>
+          <button data-cat="friends"><i>002</i>Друзья <em class="hbadge" id="hb-friends"></em></button>
+          <button data-cat="rooms"><i>003</i>Комнаты</button>
+          <button data-cat="profile"><i>004</i>Профиль</button>
+          <button data-cat="settings"><i>005</i>Настройки</button>
+          <button data-cat="exit" class="danger"><i>006</i>Выход</button>
+        </nav>
+        <nav class="hud-subs" id="hud-subs"></nav>
+        <div class="hud-panel" id="hud-panel">
+          <div class="hp" data-p="modes">
+            <div class="modes">
+              <button class="mode story-btn wide" id="btn-story" type="button"><span class="mi">🎖</span><span class="mt"><b>Сюжет</b><small>Штаб, вызовы, допросы, металлоискатель</small></span><span class="mgo">›</span></button>
+              <button class="mode primary" id="btn-bot" type="button"><span class="mi">🤖</span><span class="mt"><b>С ботом Лисой</b><small>Вдвоём: сапёр и штаб</small></span></button>
+              <button class="mode" id="btn-bot3" type="button"><span class="mi">🚓</span><span class="mt"><b>Трое с ботами</b><small>Лиса и Рекс в команде</small></span></button>
             </div>
-            <div class="muted small" id="rc-hint">Открытую комнату видят все во вкладке. Закрытая находится только по её ID.</div>
-          </form>
+          </div>
+          <div class="hp hidden" data-p="join">
+            <div class="muted small">Введи код комнаты друга</div>
+            <div class="join-row"><input id="join-code" maxlength="5" placeholder="ID комнаты" autocapitalize="characters" autocomplete="off"><button class="btn" id="btn-join">Войти по ID</button></div>
+          </div>
+          <div class="hp hidden" data-p="friends">
+            <div class="tabs hidden" id="friend-tabs"><button data-ft="list" class="active">Друзья <i id="cnt-friends"></i></button><button data-ft="req">Заявки <i id="cnt-req"></i></button></div>
+            <div id="ft-list" class="ft"></div>
+            <div id="ft-req" class="ft hidden"></div>
+          </div>
+          <div class="hp hidden" data-p="addfriend">
+            <div class="muted small">Введи ID друга (7 цифр) или ник</div>
+            <form id="find-form" class="inline-form"><input id="find-q" placeholder="ID друга или ник" maxlength="16" autocomplete="off" autocapitalize="characters"><button class="btn primary" type="submit">＋ Добавить</button></form>
+            <div id="find-results"></div>
+          </div>
+          <div class="hp hidden" data-p="roomlist">
+            <form id="rooms-search" class="inline-form"><input id="rooms-q" placeholder="Название, ID комнаты или хозяина" maxlength="24" autocomplete="off"><button class="btn" type="submit" title="Найти">🔍</button><button class="btn" type="button" id="rooms-refresh" title="Обновить">⟳</button></form>
+            <div id="rooms-list" class="rooms-list"></div>
+          </div>
+          <div class="hp hidden" data-p="roomnew">
+            <form id="room-create-form" class="room-create">
+              <input id="rc-name" placeholder="Название (3–24 символа)" maxlength="24" autocomplete="off">
+              <div class="row-between"><div class="seg" id="rc-vis"><button type="button" data-v="1" class="active">Открытая</button><button type="button" data-v="0">Закрытая</button></div><div class="seg" id="rc-mode"><button type="button" data-m="2" class="active">👥 2</button><button type="button" data-m="3">🚓 3</button></div></div>
+              <button class="btn primary" type="submit">＋ Создать комнату</button>
+              <div class="muted small" id="rc-hint">Открытую комнату видят все. Закрытая находится только по её ID.</div>
+            </form>
+          </div>
+          <div class="hp hidden" data-p="myid">
+            <div class="myid-box"><div><div class="muted small">Ваш ID <span id="pid-kind"></span></div><div class="myid" id="my-pid-big">—</div></div><button class="btn small" id="btn-copyid">📋 Копировать</button></div>
+            <p class="muted small" id="pid-note"></p>
+            <button class="btn" id="btn-nick" type="button">✎ Сменить ник</button>
+          </div>
+          <div class="hp hidden" data-p="account">
+            <button class="btn primary hidden" id="btn-upgrade" type="button">💾 Сохранить аккаунт</button>
+            <div id="link-wrap" class="hidden"><p class="muted small">Привяжи Google / Яндекс / VK — прогресс и ID останутся навсегда:</p><div id="link-box" class="oauth-box"></div></div>
+            <button class="btn" id="btn-logout" type="button">⏻ Выйти из аккаунта</button>
+          </div>
+          <div class="hp hidden" data-p="gfx">
+            <div class="set-row"><span>Качество</span><button class="btn small q-btn" type="button" data-label="q"></button></div>
+            <div class="set-row"><span>Тени</span><button class="btn small" id="set-shadows" type="button"></button></div>
+            <div class="set-row"><span>Эффекты (свечение, плёнка)</span><button class="btn small" id="set-fx" type="button"></button></div>
+            <div class="set-row"><span>Лимит кадров</span><button class="btn small" id="set-fps" type="button"></button></div>
+            <div class="set-row"><span>Показывать FPS</span><button class="btn small" id="set-showfps" type="button"></button></div>
+            <p class="muted small">«Авто» само снижает разрешение, если телефон не тянет. «Ультра» — для мощных устройств. Лимит 30 кадров экономит батарею.</p>
+          </div>
+          <div class="hp hidden" data-p="snd">
+            <div class="set-row"><span>Звук</span><button class="btn small" id="btn-mute" type="button">🔊</button></div>
+            <div class="set-row"><span>🎵 Музыка</span><input type="range" id="set-music" min="0" max="1" step="0.05"></div>
+          </div>
+          <div class="hp hidden" data-p="ctl">
+            <div class="set-row"><span>Вид в машине</span><button class="btn small" id="set-cam" type="button"></button></div>
+            <div class="set-row"><span>Помощь на трассе</span><button class="btn small" id="set-assist" type="button"></button></div>
+            <p class="muted small">Газ, тормоз и руль — только кнопками, машина сама не едет. Во время езды вид меняется кнопкой 👁.</p>
+          </div>
+          <div class="hp hidden" data-p="help"><button class="btn" id="btn-help" type="button">? Как играть</button></div>
         </div>
       </div>
-      <aside class="card friends-card">
-        <div class="myid-box">
-          <div><div class="muted small">Ваш ID <span id="pid-kind"></span></div><div class="myid" id="my-pid-big">—</div></div>
-          <button class="btn small" id="btn-copyid">📋 Копировать</button>
-        </div>
-        <p class="muted small" id="pid-note"></p>
-        <form id="find-form" class="inline-form">
-          <input id="find-q" placeholder="ID друга или ник" maxlength="16" autocomplete="off" autocapitalize="characters">
-          <button class="btn primary" type="submit">＋ Добавить</button>
-        </form>
-        <div id="find-results"></div>
-        <div class="tabs" id="friend-tabs">
-          <button data-ft="list" class="active">Друзья <i id="cnt-friends"></i></button>
-          <button data-ft="req">Заявки <i id="cnt-req"></i></button>
-        </div>
-        <div id="ft-list" class="ft"></div>
-        <div id="ft-req" class="ft hidden"></div>
-      </aside>
-    </main>
+      <footer class="hud-foot"><button class="btn hud-back" id="hud-back" type="button">◂ Назад</button><span class="muted small hud-hint">Выбери раздел слева</span></footer>
+    </div>
   </section>
 
   <!-- ───── Комната (лобби) ───── -->
@@ -227,20 +239,37 @@
       <button class="icon-btn" id="fd-exit" title="Прервать">✕</button>
     </div>
     <div class="fd-side"><div class="meter" title="Сигнал металлоискателя"><i id="fd-meter"></i></div><div class="pill" id="fd-probe"></div></div>
-    <div class="hud-bottom"><div class="pill" id="fd-hint">Идите, водя катушкой: чем чаще писк, тем ближе металл. Низкий тон — крупное железо.</div><button class="btn primary big" id="fd-dig">🪏 Копать</button></div>
+    <div class="fd-hint-wrap"><div class="pill" id="fd-hint">Водите катушкой: чем чаще писк, тем ближе металл. Низкий тон — крупное железо.</div></div>
+    <button class="fd-dig" id="fd-dig" title="Копать">🪏<span>Копать</span></button>
   </section>
 
   <section id="screen-drive" class="screen hidden">
     <div class="hud-top">
       <div class="pill" id="dr-info"></div>
       <div class="timer" id="dr-timer"></div>
-      <button class="icon-btn" id="dr-exit" title="Прервать">✕</button>
+      <div class="hud-right">
+        <button class="pill btn-pill" id="dr-cam" title="Вид (клавиша C)">👁 Сзади</button>
+        <button class="pill btn-pill" id="dr-mode" title="Режим управления">🅰 Лёгкий</button>
+        <button class="pill btn-pill" id="dr-ctl" title="Руль или кнопки">🎡 Руль</button>
+        <button class="icon-btn" id="dr-exit" title="Прервать">✕</button>
+      </div>
     </div>
-    <div class="dr-map"><canvas id="dr-canvas" width="160" height="160"></canvas><div class="pill" id="dr-text"></div></div>
-    <div class="dr-speed" id="dr-speed">0</div>
-    <div class="dr-pad dr-left"><button class="pad" id="dr-l">◀</button><button class="pad" id="dr-r">▶</button></div>
-    <div class="dr-pad dr-right"><button class="pad" id="dr-siren">🚨</button><button class="pad" id="dr-brake">⛔</button><button class="pad gas" id="dr-gas">⛽</button></div>
+    <div class="dr-phone" id="dr-phone">
+      <div class="ph-body">
+        <div class="ph-top"><span class="ph-arrow" id="ph-arrow">↑</span><div class="ph-turn"><b id="ph-dist">—</b><small id="ph-text"></small></div></div>
+        <canvas id="dr-canvas" width="240" height="240"></canvas>
+        <div class="ph-foot" id="ph-eta"></div>
+      </div>
+    </div>
+    <div class="dr-speed"><b id="dr-speed">0</b><small>км/ч</small><i id="dr-gear">N</i><div class="rpm"><u id="dr-rpm"></u></div></div>
+    <div class="dr-pad dr-left">
+      <div class="wheel" id="dr-wheel" title="Проведите пальцем влево/вправо"><div class="wheel-in"><span></span></div></div>
+      <div id="dr-steerbtns" class="hidden"><button class="pad" id="dr-l">◀</button><button class="pad" id="dr-r">▶</button></div>
+    </div>
+    <div class="dr-pad dr-right"><button class="pad small" id="dr-siren" title="Сирена">🚨</button><button class="pad" id="dr-hand" title="Ручник: занос">🅿<i>занос</i></button><button class="pad" id="dr-brake" title="Тормоз">⛔</button><button class="pad gas" id="dr-gas" title="Газ">⛽</button></div>
   </section>
+
+  <div id="cine" class="hidden"><div class="cbar top"></div><div class="cbar bottom"></div><div id="cine-text"></div><button id="cine-skip" class="btn small">Пропустить ⏭</button></div>
 
   <section id="screen-quiz" class="screen hidden"><div class="quiz" id="quiz-root"></div></section>
 

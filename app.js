@@ -66,6 +66,87 @@ const sfx = {
 };
 addEventListener('pointerdown', () => sfx.init(), { passive: true });
 
+// ───────────── фоновая музыка (процедурная, без файлов) ─────────────
+const prefs = {
+  get(k, d) { try { const v = localStorage.getItem('pref:' + k); return v === null ? d : v; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('pref:' + k, String(v)); } catch { /* ok */ } },
+};
+const music = {
+  vol: +prefs.get('music', 0.5), track: '', want: '', step: 0, next: 0, gain: null, tg: null, timer: null,
+  mtof: (n) => 440 * Math.pow(2, (n - 69) / 12),
+  ensure() {
+    const c = sfx.ctx; if (!c) return false;
+    if (!this.gain) { this.gain = c.createGain(); this.gain.gain.value = 0; this.gain.connect(c.destination); }
+    if (!this.timer) { this.next = c.currentTime + 0.1; this.timer = setInterval(() => this.tick(), 120); }
+    return true;
+  },
+  setVol(v) { this.vol = v; prefs.set('music', v); this.apply(); },
+  apply() { if (!this.gain) return; const on = !sfx.muted && this.vol > 0 && !document.hidden && this.track; this.gain.gain.setTargetAtTime(on ? this.vol * 0.55 : 0, sfx.ctx.currentTime, 0.4); },
+  play(name) { this.want = name; if (!this.ensure()) return; if (name !== this.track) { this.track = name; this.step = 0; this.next = sfx.ctx.currentTime + 0.15; } this.apply(); },
+  note(f, t, dur, type, vol, dest) {
+    const c = sfx.ctx, o = c.createOscillator(), g = c.createGain();
+    o.type = type; o.frequency.value = f;
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + Math.min(0.04, dur * 0.3)); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(dest || this.gain); o.start(t); o.stop(t + dur + 0.05);
+  },
+  noise(t, dur, vol, hp) {
+    const c = sfx.ctx, len = Math.floor(c.sampleRate * dur), b = c.createBuffer(1, len, c.sampleRate), d = b.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const s = c.createBufferSource(); s.buffer = b; const f = c.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = hp; const g = c.createGain(); g.gain.value = vol;
+    s.connect(f).connect(g).connect(this.gain); s.start(t);
+  },
+  kick(t) { const c = sfx.ctx, o = c.createOscillator(), g = c.createGain(); o.frequency.setValueAtTime(150, t); o.frequency.exponentialRampToValueAtTime(42, t + 0.14); g.gain.setValueAtTime(0.9, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.2); o.connect(g).connect(this.gain); o.start(t); o.stop(t + 0.22); },
+  tick() {
+    const c = sfx.ctx; if (!c || !this.track) return;
+    const T = { menu: 84, hq: 76, tense: 96, field: 70, drive: 132, quiz: 64 }[this.track] || 80;
+    const sp = 60 / T / 2; // восьмая
+    while (this.next < c.currentTime + 0.5) { this.bar(this.step++, this.next, sp); this.next += sp; }
+  },
+  bar(i, t, sp) {
+    const m = this.mtof, k = this.track, s = i % 16, bar = Math.floor(i / 16) % 4;
+    if (k === 'menu' || k === 'hq') {
+      const roots = [57, 53, 60, 55], r = roots[bar];
+      if (s === 0) { for (const iv of [0, 7, 12, 15]) this.note(m(r + iv - 12), t, sp * 15, 'sine', 0.13); this.note(m(r - 24), t, sp * 15, 'triangle', 0.2); }
+      if (s % 2 === 0) { const arp = [0, 7, 12, 15, 12, 7, 3, 7]; this.note(m(r + 12 + arp[(s / 2) % 8]), t, sp * 1.8, 'triangle', 0.07); }
+      if (k === 'hq' && s % 4 === 2) this.noise(t, 0.04, 0.05, 6000);
+    } else if (k === 'tense') {
+      const r = [45, 45, 43, 41][bar];
+      if (s % 4 === 0) this.note(m(r - 12), t, sp * 3.5, 'sawtooth', 0.12);
+      if (s % 8 === 0) this.kick(t);
+      if (s === 6 || s === 14) this.note(m(r + 24 + (bar % 2) * 3), t, sp * 3, 'sine', 0.05);
+      if (s % 2 === 1) this.noise(t, 0.03, 0.04, 8000);
+      if (s === 0) this.note(m(r + 12), t, sp * 16, 'triangle', 0.06);
+    } else if (k === 'field') {
+      const r = [52, 50, 48, 50][bar];
+      if (s === 0) { this.note(m(r), t, sp * 16, 'sine', 0.14); this.note(m(r + 7), t, sp * 16, 'sine', 0.09); }
+      if (s === 4 || s === 11) this.note(m(r + 24 + (i % 3) * 2), t, sp * 4, 'sine', 0.06);
+    } else if (k === 'quiz') {
+      const r = [40, 40, 39, 38][bar];
+      if (s === 0) { this.note(m(r), t, sp * 16, 'sawtooth', 0.09); this.note(m(r + 1), t, sp * 16, 'sine', 0.1); }
+      if (s % 8 === 0) { this.kick(t); }
+      if (s % 8 === 1) this.kick(t + sp * 0.5);
+      if (s === 12) this.note(m(r + 31), t, sp * 2, 'triangle', 0.04);
+    } else if (k === 'drive') {
+      const r = [45, 45, 48, 43][bar];
+      if (s % 4 === 0) this.kick(t);
+      if (s % 2 === 0) this.note(m(r - (s % 8 === 6 ? 5 : 0)), t, sp * 1.6, 'sawtooth', 0.11);
+      else this.noise(t, 0.04, 0.07, 7000);
+      if (s === 4 || s === 12) this.noise(t, 0.12, 0.1, 2500);
+      if (s % 8 === 0) this.note(m(r + 24 + [0, 3, 7, 5][bar]), t, sp * 6, 'square', 0.035);
+    }
+  },
+};
+function musicRoute() {
+  const vis = (id) => $(`#screen-${id}`) && !$(`#screen-${id}`).classList.contains('hidden');
+  let tr = 'menu';
+  if (vis('drive')) tr = 'drive'; else if (vis('quiz')) tr = 'quiz'; else if (vis('field')) tr = 'field';
+  else if (vis('game')) tr = 'tense'; else if (vis('story')) tr = 'hq';
+  music.play(tr);
+}
+setInterval(() => { if (sfx.ctx) musicRoute(); }, 700);
+document.addEventListener('visibilitychange', () => music.apply());
+addEventListener('pointerdown', () => setTimeout(musicRoute, 50), { passive: true });
+
 // ───────────── уведомления ─────────────
 function toast(msg, { err = false, ttl = 4500, actions = [] } = {}) {
   const el = h('div', { class: `toast${err ? ' err' : ''}` }, h('span', {}, msg));
@@ -261,24 +342,68 @@ function serverOk() {
   $('#auth-error').textContent = 'Вход по почте требует сервер игры. Нажмите «Играть как гость».';
   return false;
 }
+const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const rnd = (n) => b64url(crypto.getRandomValues(new Uint8Array(n)));
+async function startVk() {
+  const verifier = rnd(48), state = rnd(16);
+  const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  try { sessionStorage.setItem('vk:pkce', JSON.stringify({ verifier, state })); } catch { /* ignore */ }
+  const q = new URLSearchParams({ response_type: 'code', client_id: S.cfg.vk, code_challenge: challenge, code_challenge_method: 'S256',
+    redirect_uri: `${location.origin}/`, state, scope: 'email' });
+  location.href = `https://id.vk.com/authorize?${q}`;
+}
+let gsiReady = null;
+function loadGsi() {
+  if (!gsiReady) gsiReady = new Promise((ok) => {
+    const s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client'; s.async = true;
+    s.onload = () => { window.google?.accounts.id.initialize({ client_id: S.cfg.google, callback: (r) => oauth('google', { credential: r.credential }) }); ok(); };
+    s.onerror = () => ok();
+    document.head.append(s);
+  });
+  return gsiReady;
+}
+// Кнопки входа в контейнер (экран входа и меню гостя — «привязать аккаунт»)
+function mountOauth(root, { none } = {}) {
+  root.innerHTML = '';
+  let any = false;
+  if (S.cfg.google) {
+    any = true;
+    const g = document.createElement('div'); root.append(g);
+    loadGsi().then(() => window.google?.accounts.id.renderButton(g, { theme: 'filled_black', size: 'large', text: 'continue_with', locale: 'ru', width: 300 }));
+  }
+  if (S.cfg.yandex) {
+    any = true;
+    const a = document.createElement('a'); a.className = 'btn yandex';
+    a.innerHTML = '<b>Я</b> Войти через Яндекс';
+    a.href = `https://oauth.yandex.ru/authorize?response_type=token&client_id=${encodeURIComponent(S.cfg.yandex)}&redirect_uri=${encodeURIComponent(`${location.origin}/`)}`;
+    root.append(a);
+  }
+  if (S.cfg.vk) {
+    any = true;
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'btn vk';
+    b.innerHTML = '<b>VK</b> Войти через VK';
+    b.addEventListener('click', () => startVk());
+    root.append(b);
+  }
+  if (none) none.classList.toggle('hidden', any);
+}
 async function initOauth() {
   if (!SERVER) { document.body.classList.add('no-server'); return; }
   try { S.cfg = await api('/api/config'); } catch { S.cfg = {}; }
-  if (S.cfg.google) {
-    const s = document.createElement('script');
-    s.src = 'https://accounts.google.com/gsi/client'; s.async = true;
-    s.onload = () => {
-      window.google?.accounts.id.initialize({ client_id: S.cfg.google, callback: (r) => oauth('google', { credential: r.credential }) });
-      window.google?.accounts.id.renderButton($('#google-btn'), { theme: 'filled_black', size: 'large', text: 'continue_with', locale: 'ru', width: 300 });
-    };
-    document.head.append(s);
+  if (!S.cfg.google && window.DALTONIK_GOOGLE) S.cfg.google = window.DALTONIK_GOOGLE;
+  mountOauth($('#oauth-box'), { none: $('#oauth-none') });
+  // Из файла на телефоне (не с сайта) Google вход не пропускает: даём ссылку на сайт игры
+  if (!location.protocol.startsWith('http') && SERVER) {
+    const l = document.createElement('a'); l.className = 'btn primary'; l.href = SERVER; l.textContent = '🌐 Открыть сайт игры для входа через Google';
+    $('#oauth-box').prepend(l);
+    $('#oauth-none').classList.add('hidden');
   }
-  if (S.cfg.yandex) {
-    const a = $('#yandex-btn'); a.classList.remove('hidden');
-    a.href = `https://oauth.yandex.ru/authorize?response_type=token&client_id=${encodeURIComponent(S.cfg.yandex)}&redirect_uri=${encodeURIComponent(`${location.origin}/`)}`;
-  }
-  if (!S.cfg.google && !S.cfg.yandex) $('#oauth-none').classList.remove('hidden');
 }
+window.__mountLink = () => {
+  if (SERVER && S.cfg) mountOauth($('#link-box'));
+  $('#link-wrap').classList.toggle('hidden', !($('#link-box').children.length));
+};
 
 // Гость: без регистрации и без адреса сервера. Если сервер доступен — обычный гость-аккаунт онлайн
 // (друзья, игра с живым человеком); если нет — офлайн-режим с Лисой прямо в приложении.
@@ -334,6 +459,8 @@ function renderMe() {
     ? 'Вы гость: ID меняется при каждом новом входе. Нажмите «💾 Сохранить аккаунт», чтобы получить постоянный ID.'
     : 'Отправьте этот ID другу — он добавит вас в друзья.';
   $('#btn-upgrade').classList.toggle('hidden', !S.me.guest);
+  $('#link-wrap').classList.toggle('hidden', !S.me.guest);
+  if (S.me.guest) window.__mountLink?.();
   $('#me-stats').textContent = `${S.me.stats.wins} побед из ${S.me.stats.games} игр`;
 }
 
@@ -454,14 +581,10 @@ $('#btn-bot3').addEventListener('click', () => send('room.bot3'));
 let roomsTimer = null;
 function setMenuTab(t) {
   S.menuTab = t;
-  $$('#menu-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.mt === t));
-  $('#mt-play').classList.toggle('hidden', t !== 'play');
-  $('#mt-rooms').classList.toggle('hidden', t !== 'rooms');
-  clearInterval(roomsTimer);
+    clearInterval(roomsTimer);
   if (t === 'rooms') { loadRooms(); roomsTimer = setInterval(() => { if (!document.hidden && !$('#screen-menu').classList.contains('hidden') && document.activeElement !== $('#rooms-q')) loadRooms(); }, 4000); }
 }
 function loadRooms() { send('rooms.list', { q: $('#rooms-q').value.trim() }); }
-$$('#menu-tabs button').forEach((b) => b.addEventListener('click', () => setMenuTab(b.dataset.mt)));
 $('#rooms-search').addEventListener('submit', (e) => { e.preventDefault(); loadRooms(); });
 $('#rooms-refresh').addEventListener('click', loadRooms);
 $$('#rc-vis button').forEach((b) => b.addEventListener('click', () => {
@@ -794,8 +917,8 @@ $('#btn-next').addEventListener('click', () => { if (Story?.afterDefuse()) retur
 $('#btn-tolobby').addEventListener('click', () => send('room.lobby'));
 
 // ───────────── звук/кнопки ─────────────
-function syncMute() { $('#btn-mute').textContent = sfx.muted ? '🔇' : '🔊'; }
-$('#btn-mute').addEventListener('click', () => { sfx.muted = !sfx.muted; localStorage.setItem('muted', sfx.muted ? '1' : '0'); syncMute(); });
+function syncMute() { $('#btn-mute').textContent = sfx.muted ? '🔇 Звук выключен' : '🔊 Звук включён'; }
+$('#btn-mute').addEventListener('click', () => { sfx.muted = !sfx.muted; localStorage.setItem('muted', sfx.muted ? '1' : '0'); syncMute(); music.apply(); });
 syncMute();
 
 // ───────────── голос (WebRTC, сетка «каждый с каждым», сигналинг через наш сервер) ─────────────
@@ -836,7 +959,9 @@ setInterval(() => {
   for (const [key, m] of voice.meters) {
     m.an.getByteTimeDomainData(m.buf);
     let sum = 0; for (const v of m.buf) { const d = (v - 128) / 128; sum += d * d; }
-    const on = Math.sqrt(sum / m.buf.length) > 0.035;
+    const rms = Math.sqrt(sum / m.buf.length);
+    if (key === 'me') for (const id of ['btn-mic', 'btn-mic2']) $(`#${id}`).style.setProperty('--lvl', String(Math.min(1, rms * 8).toFixed(2)));
+    const on = rms > 0.035;
     if (on !== m.on) { m.on = on; markSpeaking(key, on); }
   }
 }, 120);
@@ -849,7 +974,7 @@ function dropPeer(id) {
 }
 function newPeer(id) {
   dropPeer(id);
-  const pc = new RTCPeerConnection({ iceServers: voice.ice });
+  const pc = new RTCPeerConnection({ iceServers: voice.ice, iceCandidatePoolSize: 2 });
   const audio = h('audio', { autoplay: true, playsinline: true });
   audio.style.display = 'none'; document.body.append(audio);
   const peer = { id, pc, tr: null, pending: voice.early.get(id) || [], audio, announced: false };
@@ -858,12 +983,15 @@ function newPeer(id) {
   pc.onicecandidate = (e) => { if (e.candidate) send('rtc', { to: id, data: { kind: 'ice', candidate: e.candidate } }); };
   pc.ontrack = (e) => {
     const stream = e.streams[0] || new MediaStream([e.track]);
-    audio.srcObject = stream; audio.muted = !canHear(); audio.play?.().catch(() => {});
+    audio.srcObject = stream; audio.muted = !canHear();
+    audio.play?.().catch(() => { if (canHear()) toast('🔊 Коснитесь экрана, чтобы включить звук друга', { ttl: 4000 }); });
     meter(id, stream);
   };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === 'connected' && !peer.announced) { peer.announced = true; const n = S.room?.players.find((x) => x.id === id)?.nick; if (n) toast(`🔊 Голосовая связь с ${n}: слышите друг друга${voice.on ? '' : ' (ваш микрофон выключен)'}`, { ttl: 3500 }); }
     if (pc.connectionState === 'failed') setTimeout(voiceSync, 1500);
+    // «disconnected» бывает при смене сети (Wi‑Fi ↔ мобильный): если не восстановилось за 5 с — пересоздаём связь
+    if (pc.connectionState === 'disconnected') setTimeout(() => { if (voice.peers.get(id) === peer && pc.connectionState === 'disconnected') { dropPeer(id); voiceSync(); } }, 5000);
   };
   return peer;
 }
@@ -932,9 +1060,17 @@ async function toggleMic() {
   sfx.init(); ensureCtx();
   if (!canTalk()) { toast('Вы немой: говорить в микрофон нельзя 🤐 — показывайте жестами.'); return; }
   if (voice.on) { micOff(); toast('Микрофон выключен. Вы по-прежнему слышите остальных.'); return; }
-  try { voice.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
-  catch { toast('Нет доступа к микрофону. Нужны разрешение и защищённое соединение (HTTPS). Слушать других можно и без него.', { err: true }); return; }
+  if (!navigator.mediaDevices?.getUserMedia) { toast('Браузер не даёт доступ к микрофону (нужно HTTPS-соединение). Слушать других можно и без него.', { err: true, ttl: 6000 }); return; }
+  try {
+    try { voice.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }); }
+    catch (e) { if (e?.name === 'NotAllowedError' || e?.name === 'NotFoundError') throw e; voice.stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  } catch (e) {
+    const why = e?.name === 'NotAllowedError' ? 'Микрофон запрещён: разрешите его в настройках браузера/приложения для этого сайта.'
+      : e?.name === 'NotFoundError' ? 'Микрофон не найден на устройстве.' : 'Не удалось включить микрофон.';
+    toast(`${why} Слушать других можно и без него.`, { err: true, ttl: 6000 }); return;
+  }
   voice.track = voice.stream.getAudioTracks()[0]; voice.on = true;
+  voice.track.onended = () => { if (voice.on) { micOff(); toast('Микрофон отключился (его занял другой звук или приложение). Включите снова.', { err: true }); } };
   for (const p of voice.peers.values()) attachTrack(p);
   meter('me', voice.stream);
   updateMicButtons();
@@ -998,6 +1134,14 @@ if (hashParams.get('access_token')) {
   const tok = hashParams.get('access_token');
   history.replaceState(null, '', location.pathname + location.search);
   await oauth('yandex', { access_token: tok });
+} else if (new URLSearchParams(location.search).get('code') && new URLSearchParams(location.search).get('device_id')) {
+  // возврат из VK ID: код приходит в ?query, проверяем его на сервере
+  const qs = new URLSearchParams(location.search);
+  let p = {}; try { p = JSON.parse(sessionStorage.getItem('vk:pkce') || '{}'); sessionStorage.removeItem('vk:pkce'); } catch { /* ignore */ }
+  history.replaceState(null, '', location.pathname);
+  if (p.state && p.state === qs.get('state')) {
+    await oauth('vk', { code: qs.get('code'), code_verifier: p.verifier, device_id: qs.get('device_id'), state: qs.get('state'), redirect_uri: `${location.origin}/` });
+  } else { $('#auth-error').textContent = 'Вход через VK не удался: устаревшая ссылка. Нажмите ещё раз.'; route(); }
 } else if (S.token) {
   connect();
   setTimeout(() => { if (!S.me) route(); }, 4000);
@@ -1025,14 +1169,15 @@ $('#rotate').addEventListener('click', goLandscape);
 document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) landscapeLocked = false; });
 
 // ───────────── качество графики и FPS ─────────────
-const QNAMES = { auto: 'Авто', 0: 'Низкое', 1: 'Среднее', 2: 'Высокое' };
+const QNAMES = { auto: 'Авто', 0: 'Низкое', 1: 'Среднее', 2: 'Высокое', 3: 'Ультра' };
 let qpref = localStorage.getItem('quality') || 'auto';
 $$('.q-btn').forEach((b) => b.addEventListener('click', () => {
-  const order = ['auto', '0', '1', '2'];
+  const order = ['auto', '0', '1', '2', '3'];
   qpref = order[(order.indexOf(qpref) + 1) % order.length];
   Scenes?.setQualityPref(qpref);
   S.stage?.setPref(qpref);
   toast(`Графика: ${QNAMES[qpref]}${qpref === 'auto' ? ' (подстраивается под устройство)' : ''}`);
+  syncSettings();
 }));
 Scenes?.setFpsHook((fps, level, auto) => { $('#fps').textContent = `${Math.round(fps)} FPS · ${auto ? 'авто: ' : ''}${QNAMES[level]}`; });
 
@@ -1042,3 +1187,75 @@ if (StoryMod) {
   Story = StoryMod.createStoryUI({ $, $$, h, S, send, toast, sfx, Scenes, show, route, disposeStage, ensureStage });
   $('#btn-story').addEventListener('click', () => Story.open());
 } else $('#btn-story').classList.add('hidden');
+
+// ───────────── HUD-меню с категориями ─────────────
+const HUD = {
+  play: { subs: [['Игра', 'modes'], ['Войти по ID', 'join']] },
+  friends: { subs: [['Мои друзья', 'friends', 'list'], ['Заявки', 'friends', 'req'], ['Добавить друга', 'addfriend']] },
+  rooms: { subs: [['Список комнат', 'roomlist'], ['Создать комнату', 'roomnew']], tab: 'rooms' },
+  profile: { subs: [['Мой ID', 'myid'], ['Аккаунт', 'account']] },
+  settings: { subs: [['Графика', 'gfx'], ['Звук и музыка', 'snd'], ['Управление', 'ctl'], ['Как играть', 'help']] },
+};
+let hudCat = null;
+function hudPane(p, ft) {
+  $$('#hud-panel .hp').forEach((x) => x.classList.toggle('hidden', x.dataset.p !== p));
+  if (ft) setFtab(ft);
+}
+function hudOpen(cat, idx = 0) {
+  if (cat === 'exit') { $('#btn-logout').click(); return; }
+  const c = HUD[cat]; if (!c) return;
+  hudCat = cat;
+  $$('#hud-cats button').forEach((b) => b.classList.toggle('active', b.dataset.cat === cat));
+  setMenuTab(c.tab || 'play');
+  const box = $('#hud-subs'); box.innerHTML = '';
+  c.subs.forEach((sub, i) => {
+    const b = document.createElement('button');
+    b.innerHTML = `<i>${String(i + 1).padStart(3, '0')}</i>${sub[0]}`;
+    b.addEventListener('click', () => { $$('#hud-subs button').forEach((x) => x.classList.toggle('active', x === b)); hudPane(sub[1], sub[2]); document.body.classList.add('hud-deep'); });
+    box.appendChild(b);
+  });
+  box.children[idx].click();
+  document.body.classList.remove('hud-deep');
+}
+$$('#hud-cats button').forEach((b) => b.addEventListener('click', () => hudOpen(b.dataset.cat)));
+$('#hud-back').addEventListener('click', () => document.body.classList.remove('hud-deep'));
+window.__hudOpen = hudOpen;
+hudOpen('play');
+const hudBadge = () => { const n = ($('#cnt-req').textContent || '').trim(); const e = $('#hb-friends'); e.textContent = n; e.style.display = n ? '' : 'none'; };
+new MutationObserver(hudBadge).observe($('#cnt-req'), { childList: true, characterData: true, subtree: true });
+
+// ───────────── настройки ─────────────
+const onoff = (v) => (v === '1' ? 'Вкл' : 'Выкл');
+const CAMN = { chase: 'Сзади (3-е лицо)', hood: 'Капот', cockpit: 'Из салона (1-е лицо)' };
+function syncSettings() {
+  $('.q-btn[data-label]').textContent = QNAMES[qpref];
+  $('#set-shadows').textContent = onoff(prefs.get('shadows', '1'));
+  $('#set-fx').textContent = onoff(prefs.get('fx', '1'));
+  const cap = prefs.get('fpscap', '0'); $('#set-fps').textContent = cap === '0' ? 'Без лимита' : `${cap} FPS`;
+  $('#set-showfps').textContent = onoff(prefs.get('showfps', '1'));
+  $('#fps').style.display = prefs.get('showfps', '1') === '1' ? '' : 'none';
+  $('#set-music').value = music.vol;
+  let cm = 'chase'; try { cm = localStorage.getItem('drive:cam') || 'chase'; } catch { /* ok */ }
+  $('#set-cam').textContent = CAMN[cm] || CAMN.chase;
+  $('#set-assist').textContent = onoff(prefs.get('assist', '1'));
+}
+const reGfx = () => { S.stage?.setPref?.(qpref); syncSettings(); };
+$('#set-shadows').addEventListener('click', () => { prefs.set('shadows', prefs.get('shadows', '1') === '1' ? '0' : '1'); reGfx(); });
+$('#set-fx').addEventListener('click', () => { prefs.set('fx', prefs.get('fx', '1') === '1' ? '0' : '1'); reGfx(); });
+$('#set-fps').addEventListener('click', () => { const o = ['0', '30', '45', '60']; prefs.set('fpscap', o[(o.indexOf(prefs.get('fpscap', '0')) + 1) % o.length]); syncSettings(); });
+$('#set-showfps').addEventListener('click', () => { prefs.set('showfps', prefs.get('showfps', '1') === '1' ? '0' : '1'); syncSettings(); });
+$('#set-music').addEventListener('input', (e) => { sfx.init(); music.setVol(+e.target.value); musicRoute(); });
+$('#set-cam').addEventListener('click', () => { const o = ['chase', 'hood', 'cockpit']; let cm = 'chase'; try { cm = localStorage.getItem('drive:cam') || 'chase'; localStorage.setItem('drive:cam', o[(o.indexOf(cm) + 1) % 3]); } catch { /* ok */ } syncSettings(); });
+$('#set-assist').addEventListener('click', () => { const v = prefs.get('assist', '1') === '1' ? '0' : '1'; prefs.set('assist', v); try { localStorage.setItem('drive:easy', v); } catch { /* ok */ } syncSettings(); });
+syncSettings();
+
+// секретное меню разработчика: 7 быстрых нажатий на логотип
+{
+  let taps = [];
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest?.('.hud-logo, .logo, #logo')) return;
+    const n = Date.now(); taps = taps.filter((t) => n - t < 3500); taps.push(n);
+    if (taps.length >= 7) { taps = []; if (Story?.dev) Story.dev(); }
+  });
+  window.__dev = () => Story?.dev?.();
+}
