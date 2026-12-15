@@ -64,8 +64,8 @@ function tagTexture(symbol) {
 
 // ───────────── качество графики ─────────────
 const QUALITY = [
-  { name: 'Низкое', pr: 0.75, bloom: false, shadow: false, msaa: 0, smap: 512 },
-  { name: 'Среднее', pr: 1.25, bloom: true, shadow: true, msaa: 0, smap: 512 },
+  { name: 'Низкое', pr: 1, bloom: false, shadow: false, msaa: 2, smap: 512 },
+  { name: 'Среднее', pr: 1.5, bloom: true, shadow: true, msaa: 2, smap: 1024 },
   { name: 'Высокое', pr: 2, bloom: true, shadow: true, msaa: 4, smap: 1024 },
   { name: 'Ультра', pr: 2.5, bloom: true, shadow: true, msaa: 4, smap: 2048 },
 ];
@@ -97,6 +97,37 @@ const GRADE_SHADER = {
       gl_FragColor = vec4(max(c, 0.0), 1.0);
     }`,
 };
+
+
+/** Модельки бросаемых предметов (собираются из примитивов). */
+const TRAIL_GEO = new THREE.SphereGeometry(0.035, 6, 6);
+function makeThrowItem(kind, sc = 1.6) {
+  const g = new THREE.Group(), mat = (c, o = {}) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.6, ...o });
+  if (kind === 'chips') {
+    const bag = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.3, 0.07), mat(0xf3b51b)); g.add(bag);
+    const st = new THREE.Mesh(new THREE.BoxGeometry(0.205, 0.08, 0.075), mat(0xc0392b)); st.position.y = 0.02; g.add(st);
+    const top = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.025, 0.09), mat(0xd9a014)); top.position.y = 0.155; g.add(top);
+  } else if (kind === 'soda') {
+    const can = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.14, 14), mat(0xc9102a, { metalness: 0.7, roughness: 0.3 })); g.add(can);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.045, 0.01, 14), mat(0xcfd4da, { metalness: 0.9, roughness: 0.2 })); cap.position.y = 0.075; g.add(cap);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.046, 0.04, 14), mat(0xffffff)); g.add(band);
+  } else if (kind === 'pizza') {
+    const sl = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.025, 3), mat(0xe2b366)); sl.rotation.y = 0.5; g.add(sl);
+    const top = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.012, 3), mat(0xc0392b)); top.rotation.y = 0.5; top.position.y = 0.017; g.add(top);
+    for (let i = 0; i < 3; i++) { const pp = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.01, 10), mat(0x7a1d1d)); pp.position.set(i * 0.05 - 0.05, 0.026, (i % 2) * 0.04 - 0.02); g.add(pp); }
+  } else if (kind === 'tomato') {
+    const t = new THREE.Mesh(new THREE.SphereGeometry(0.07, 14, 12), mat(0xd62c1a, { roughness: 0.35 })); t.scale.y = 0.88; g.add(t);
+    const l = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.02, 5), mat(0x2e7d32)); l.position.y = 0.06; g.add(l);
+  } else if (kind === 'donut') {
+    const d = new THREE.Mesh(new THREE.TorusGeometry(0.07, 0.035, 10, 18), mat(0xd7a86e)); g.add(d);
+    const ic = new THREE.Mesh(new THREE.TorusGeometry(0.07, 0.03, 10, 18), mat(0xf06292)); ic.position.z = 0.012; ic.scale.z = 0.7; g.add(ic);
+  } else {
+    const p = new THREE.Mesh(new THREE.IcosahedronGeometry(0.07, 0), mat(0xf4f4f0, { roughness: 0.95 })); g.add(p);
+  }
+  g.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+  g.scale.setScalar(sc);
+  return g;
+}
 
 class Stage {
   constructor(container, { bloom = 0.55 } = {}) {
@@ -150,19 +181,22 @@ class Stage {
     this._loop = () => {
       if (this.disposed) return;
       this.raf = requestAnimationFrame(this._loop);
-      const cap = +perfPref('fpscap', 0);
+      if (this.optEff() >= 1 && !this.container.getClientRects().length) return; // сцена скрыта за экраном — не рисуем
+      const cap = +perfPref('fpscap', 0) || this.optCap();
       if (cap) { const nw = performance.now(); if (nw - (this._lastF || 0) < 1000 / cap - 2) return; this._lastF = nw; }
       const raw = this.clock.getDelta();
       const dt = Math.min(raw, 0.05);
       if (!this._qReady) { this._qReady = true; this.initQuality(); }
       this.trackFps(raw);
       this.update(dt, this.clock.elapsedTime);
+      this.updateThrows?.(dt);
+      if (this.hitKick > 0.01) { const k = this.hitKick; this.camera.rotateZ(Math.sin(this.clock.elapsedTime * 45) * 0.07 * k); this.camera.rotateX(-0.09 * k + Math.sin(this.clock.elapsedTime * 37) * 0.03 * k); this.hitKick *= Math.exp(-dt * 3.2); }
       if (this.shake > 0.001) {
         this.world.position.set((Math.random() - 0.5) * this.shake * 0.25, (Math.random() - 0.5) * this.shake * 0.25, 0);
         this.shake *= Math.exp(-dt * 3);
       } else if (this.world.position.x !== 0 || this.world.position.y !== 0) this.world.position.set(0, 0, 0);
       this.frame += 1;
-      this.renderer.shadowMap.needsUpdate = this.shadowDirty > 0 || this.needShadow(this.frame);
+      this.renderer.shadowMap.needsUpdate = this.shadowDirty > 0 || this.needShadowOpt(this.frame);
       if (this.shadowDirty > 0) this.shadowDirty -= 1;
       if (this.sky) this.sky.position.copy(this.camera.position);
       this.gradePass.uniforms.time.value = this.clock.elapsedTime;
@@ -177,7 +211,7 @@ class Stage {
     this.renderer.setSize(w, h);
     this.composer.setSize(w, h);
     const pr = this.renderer.getPixelRatio();
-    this.bloomPass.setSize(Math.max(2, Math.floor(w * pr * 0.5)), Math.max(2, Math.floor(h * pr * 0.5)));
+    this.bloomPass.setSize(Math.max(2, Math.floor(w * pr * (this.bloomRes || 0.5))), Math.max(2, Math.floor(h * pr * (this.bloomRes || 0.5))));
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.onResize?.(w, h);
@@ -207,13 +241,28 @@ class Stage {
     return true;
   }
 
+
+  // ───── режим «Оптимизация» (в настройках): снижает нагрузку БЕЗ падения чёткости картинки ─────
+  /** 0 — выкл; 1 — лёгкая; 2 — максимальная. «Умная» включает ступени только когда не хватает FPS. */
+  optEff() { const p = this._optP ?? (this._optP = perfPref('opt', '0')); return p === '2' ? 2 : p === '1' ? (this.extra || 0) : 0; }
+  get heavyScene() { const n = this.constructor.name; return n === 'DriveStage' || n === 'DigStage' || n === 'InterrogationStage'; }
+  /** Спокойные сцены (меню, бомба, шкаф) не требуют 60 кадров — экономим батарею и нагрев. */
+  optCap() { const e = this.optEff(); if (!e || this.heavyScene) return 0; return e >= 2 ? 40 : 50; }
+  /** Тени статичных сцен перерисовываем реже; в машинах — только на максимальном режиме. */
+  needShadowOpt(f) {
+    const n = this.needShadow(f), e = this.optEff();
+    if (!e || f < 8 || !n) return n;
+    if (this.heavyScene && e < 2) return n;
+    return f % (e >= 2 ? 6 : 3) === 0;
+  }
+
   initQuality() {
     let pref = 'auto', saved = null;
     try { pref = localStorage.getItem('quality') || 'auto'; saved = JSON.parse(localStorage.getItem('autoq') || 'null'); } catch { /* ok */ }
     this.auto = pref === 'auto';
     this.maxLevel = isMobile() ? 2 : 3; this.dynScale = 1; this.failed = 99; this.badStreak = 0; this.goodStreak = 0;
     // автонастройка помнит найденный уровень между запусками; без истории на телефоне стартуем осторожно
-    if (this.auto) { this.level = saved && saved.l >= 0 ? Math.min(saved.l, this.maxLevel) : (isMobile() ? 0 : 2); this.dynScale = saved ? Math.max(0.5, Math.min(1, saved.d || 1)) : (isMobile() ? 0.85 : 1); }
+    if (this.auto) { this.level = saved && saved.l >= 0 ? Math.min(saved.l, this.maxLevel) : (isMobile() ? 1 : 2); this.dynScale = saved ? Math.max(0.75, Math.min(1, saved.d || 1)) : 1; }
     else this.level = Number(pref);
     this.maxFps = 0; this.lowCount = 0; this.highCount = 0;
     this.startT = performance.now(); this.lastChange = this.startT; this.lastSave = this.startT;
@@ -221,25 +270,31 @@ class Stage {
   }
 
   setPref(pref) {
+    this.extra = 0;
     this.auto = pref === 'auto';
     this.lastChange = performance.now(); this.startT = this.lastChange; this.maxLevel = isMobile() ? 2 : 3; this.dynScale = 1; this.failed = 99; this.badStreak = 0; this.goodStreak = 0;
-    if (this.auto) { let sv = null; try { sv = JSON.parse(localStorage.getItem('autoq') || 'null'); } catch { /* ok */ } this.level = sv ? Math.min(sv.l, this.maxLevel) : (isMobile() ? 0 : 2); this.dynScale = sv ? sv.d : 1; }
+    if (this.auto) { let sv = null; try { sv = JSON.parse(localStorage.getItem('autoq') || 'null'); } catch { /* ok */ } this.level = sv ? Math.min(sv.l, this.maxLevel) : (isMobile() ? 1 : 2); this.dynScale = sv ? Math.max(0.75, sv.d) : 1; }
     this.applyQuality(this.auto ? this.level : Number(pref));
   }
 
   applyQuality(level) {
+    this._optP = perfPref('opt', '0');
     const q = QUALITY[level];
     this.level = level;
-    const pr = Math.max(0.5, Math.min(q.pr, window.devicePixelRatio || 1) * (this.dynScale || 1));
+    const pr = Math.max(0.75, Math.min(q.pr, window.devicePixelRatio || 1) * (this.dynScale || 1));
     this.renderer.setPixelRatio(pr);
     this.composer.setPixelRatio(pr);
-    for (const rt of [this.composer.renderTarget1, this.composer.renderTarget2]) { rt.samples = q.msaa; rt.dispose(); }
+    const oe = this.optEff();
+    const ms = oe >= 1 ? Math.min(q.msaa, 2) : q.msaa; // MSAA 4× → 2×: заметно легче, картинка всё так же гладкая
+    for (const rt of [this.composer.renderTarget1, this.composer.renderTarget2]) { rt.samples = ms; rt.dispose(); }
+    this.bloomRes = oe >= 1 ? 0.25 : 0.5;
     this.resize();
-    this.bloomPass.enabled = q.bloom && perfPref('fx', '1') === '1';
+    this.bloomPass.enabled = q.bloom && oe < 2 && perfPref('fx', '1') === '1';
     this.gradePass.enabled = perfPref('fx', '1') === '1';
     for (const l of this.shadowLights) {
       l.castShadow = q.shadow && perfPref('shadows', '1') === '1';
-      if (l.shadow.mapSize.x !== q.smap) { l.shadow.mapSize.set(q.smap, q.smap); l.shadow.map?.dispose(); l.shadow.map = null; }
+      const sm = oe >= 1 ? Math.min(q.smap, 1024) : q.smap;
+      if (l.shadow.mapSize.x !== sm) { l.shadow.mapSize.set(sm, sm); l.shadow.map?.dispose(); l.shadow.map = null; }
     }
     this.shadowDirty = 4;
   }
@@ -262,15 +317,17 @@ class Stage {
     if (bad) { this.badStreak += (fps < 28 ? 2 : 1); this.goodStreak = 0; } else if (good) { this.goodStreak += 1; this.badStreak = 0; } else { this.badStreak = Math.max(0, this.badStreak - 1); this.goodStreak = 0; }
     if (this.badStreak >= 2) { // ~1 с плохого fps → ступенька вниз
       this.badStreak = 0;
-      if (this.dynScale > 0.71 && this.level >= 1) this.dynScale = Math.max(0.7, this.dynScale - 0.15); // сначала разрешение
-      else if (this.level > 0) { this.failed = this.level; this.level -= 1; this.dynScale = this.level >= 1 ? 0.85 : 0.8; this.maxFps = 0; }
-      else if (this.dynScale > 0.5) this.dynScale = Math.max(0.5, this.dynScale - 0.1); // самое низкое качество — ещё режем разрешение
+      if (this._optP === '1' && (this.extra || 0) < 2) { this.extra = (this.extra || 0) + 1; this.lastChange = now; this.applyQuality(this.level); this._slow = 0; return; } // «Умная оптимизация»: сперва лёгкие меры, разрешение не трогаем
+      if (this.dynScale > 0.76 && this.level >= 1) this.dynScale = Math.max(0.75, this.dynScale - 0.1); // сначала разрешение
+      else if (this.level > 0) { this.failed = this.level; this.level -= 1; this.dynScale = 0.9; this.maxFps = 0; }
+      else if (this.dynScale > 0.6) this.dynScale = Math.max(0.6, this.dynScale - 0.1); // самое низкое качество — ещё режем разрешение
       else { this._noTarget = true; return; }
       this.lastChange = now; this.applyQuality(this.level); this._slow = 0; this.save(now, true); return;
     }
     if (this.goodStreak >= 14 && now - this.lastChange > 6000) { // ~7 с запаса → ступенька вверх
       this.goodStreak = 0;
       if (this.dynScale < 1) this.dynScale = Math.min(1, this.dynScale + 0.1);
+      else if (this._optP === '1' && (this.extra || 0) > 0) this.extra -= 1;
       else if (this.level < this.maxLevel && this.level + 1 < this.failed) this.level += 1;
       else { this.save(now); return; }
       this.lastChange = now; this.applyQuality(this.level); this.save(now, true);
@@ -282,6 +339,91 @@ class Stage {
     try { localStorage.setItem('autoq', JSON.stringify({ l: this.level, d: Math.round(this.dynScale * 100) / 100 })); } catch { /* ok */ }
   }
 
+
+
+  /** Друг за столом (режим «на двоих»). Вызывается после создания сцены. */
+  setPartner(p) {
+    if (!p || this.partnerCop) return;
+    const isIntel = this instanceof IntelStage;
+    const mat = new THREE.MeshStandardMaterial({ color: isIntel ? 0x3b4a3a : 0x2a2f36, roughness: 1 });
+    const extra = [];
+    let spec;
+    if (isIntel) {
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.7, 0.9), mat); box.position.set(2.2, -1.25, 0.9); box.castShadow = true; extra.push(box);
+      spec = { role: 'defuser', pos: [3.0, -1.75, 0.4], yaw: -1.25, extra };
+    } else {
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.8, 0.08), mat); wall.position.set(3.0, -0.6, -1.05); wall.castShadow = true; extra.push(wall);
+      spec = { role: 'intel', pos: [3.0, -2.05, -1.9], yaw: -0.9, extra };
+    }
+    seatPartner(this, p, spec);
+    this.partnerCop.group.scale.setScalar(1.3);
+    this.shadowDirty = 6;
+  }
+
+  // ───── бросаемые предметы (чипсы, газировка и т.п.) ─────
+  /** Мировая точка, куда летит предмет: id игрока или 'me' (камера). Переопределяется сценами. */
+  throwTarget(id, out) {
+    if (id === 'me' || id === this.meId) { out.copy(this.camera.position); out.y -= 0.25; return out; }
+    if (this.partnerCop && (id === this.partnerId || id === undefined)) { this.partnerCop.head.getWorldPosition(out); return out; }
+    const c = this.cops?.get?.(id); if (c) { c.head.getWorldPosition(out); return out; }
+    return null;
+  }
+  setRemoteLook(id, yaw, pitch) { const c = this.copOf(id); if (c) { c.ty = yaw; c.tx = pitch; } }
+  throwReact(id) { const c = (this.partnerCop && id === this.partnerId) ? this.partnerCop : this.cops?.get?.(id); if (c) c.hit = 1; }
+  setSpeaking(id, on) { if (this.partnerCop && id === this.partnerId) this.partnerCop.speaking = !!on; }
+  copOf(id) { return (this.partnerCop && id === this.partnerId) ? this.partnerCop : this.cops?.get?.(id); }
+  isMe(id) { return id === 'me' || id === this.meId; }
+  /** Бросок: замах бросающего, затем предмет летит дугой со шлейфом. */
+  throwItem(kind, fromId, toId) {
+    const cop = this.isMe(fromId) ? null : this.copOf(fromId);
+    if (!this.isMe(fromId) && !cop) return;
+    if (cop) cop.throwT = 1;
+    (this.fx ||= []).push({ type: 'wind', t: 0, delay: cop ? 0.3 : 0.05, kind, from: fromId, to: toId });
+    this.sfxThrow?.();
+  }
+  _launch(kind, fromId, toId) {
+    const a = new THREE.Vector3(), b = new THREE.Vector3();
+    if (!this.throwTarget(toId, b)) return;
+    if (this.isMe(fromId)) {
+      this.camera.updateMatrixWorld();
+      a.set(0.45, -0.45, -0.7).applyMatrix4(this.camera.matrixWorld);
+    } else {
+      if (!this.throwTarget(fromId, a)) return;
+      a.y -= 0.35;
+    }
+    if (this.isMe(toId)) b.add(new THREE.Vector3((Math.random() - 0.5) * 0.3, -0.05, 0));
+    const m = makeThrowItem(kind, this.throwScale || 2);
+    m.position.copy(a); this.world.add(m);
+    const d = a.distanceTo(b);
+    this.fx.push({ type: 'proj', m, a, b, t: 0, dur: 0.9 + d * 0.07, h: 0.6 + d * 0.15, kind, to: toId, tr: 0, spin: new THREE.Vector3(Math.random() * 10 - 5, Math.random() * 10 - 5, Math.random() * 10 - 5) });
+  }
+  hitBurst(p, kind) {
+    const cols = { chips: [0xf3c623, 0xe9a812, 0xd98b0a], soda: [0xdff3ff, 0x9fd8ff, 0xc9102a], pizza: [0xd8a35a, 0xc0392b, 0xf2d27a], tomato: [0xc81e1e, 0xe74c3c, 0x8b1111], paper: [0xffffff, 0xe6e6e6], donut: [0xf48fb1, 0xd7a86e, 0xfff0f5] }[kind] || [0xffffff];
+    for (let i = 0; i < 16; i++) {
+      const m = new THREE.Mesh(kind === 'soda' ? new THREE.SphereGeometry(0.035, 6, 6) : new THREE.BoxGeometry(0.06, 0.03, 0.06), new THREE.MeshStandardMaterial({ color: cols[i % cols.length], roughness: 0.7 }));
+      m.position.copy(p); this.world.add(m);
+      (this.fx ||= []).push({ type: 'part', m, v: new THREE.Vector3((Math.random() - 0.5) * 2.4, Math.random() * 2 + 0.6, (Math.random() - 0.5) * 2.4), life: 0.9 + Math.random() * 0.5, age: 0 });
+    }
+  }
+  updateThrows(dt) {
+    if (!this.fx?.length) return;
+    for (let i = this.fx.length - 1; i >= 0; i--) {
+      const f = this.fx[i];
+      if (f.type === 'wind') { f.t += dt; if (f.t >= f.delay) { this.fx.splice(i, 1); this._launch(f.kind, f.from, f.to); } continue; }
+      if (f.type === 'trail') { f.age += dt; const l = 1 - f.age / 0.4; f.m.scale.setScalar(Math.max(0.01, l)); if (l <= 0) { this.world.remove(f.m); f.m.material.dispose(); this.fx.splice(i, 1); } continue; }
+      if (f.type === 'proj') {
+        f.t += dt; const k = Math.min(1, f.t / f.dur);
+        f.m.position.lerpVectors(f.a, f.b, k); f.m.position.y += Math.sin(k * Math.PI) * f.h;
+        f.tr -= dt; if (f.tr <= 0 && k < 1) { f.tr = 0.03; const tm = new THREE.Mesh(TRAIL_GEO, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55 })); tm.position.copy(f.m.position); this.world.add(tm); this.fx.push({ type: 'trail', m: tm, age: 0 }); }
+        f.m.rotation.x += f.spin.x * dt; f.m.rotation.y += f.spin.y * dt; f.m.rotation.z += f.spin.z * dt;
+        if (k >= 1) { this.hitBurst(f.b, f.kind); this.throwReact(f.to); this.sfxHit?.(); this.onHitMe?.(f.kind, f.to); this.world.remove(f.m); f.m.traverse?.((o) => { o.geometry?.dispose?.(); }); this.fx.splice(i, 1); if (f.to === 'me' || f.to === this.meId) { this.shake = Math.max(this.shake || 0, 1.8); this.hitKick = 1; } }
+      } else {
+        f.age += dt; f.v.y -= 6 * dt; f.m.position.addScaledVector(f.v, dt); f.m.rotation.x += 5 * dt; f.m.rotation.z += 4 * dt;
+        const left = 1 - f.age / f.life; f.m.scale.setScalar(Math.max(0.01, left));
+        if (f.age >= f.life) { this.world.remove(f.m); f.m.geometry.dispose(); f.m.material.dispose(); this.fx.splice(i, 1); }
+      }
+    }
+  }
   update() {}
 
   /** Клик (а не перетаскивание) по канве. */
@@ -306,7 +448,8 @@ class Stage {
   }
 
   /** Частицы-искры/дым. */
-  burst(pos, { count = 80, speed = 4, size = 0.1, color = 0xffd9a0, life = 1.2, gravity = 6 } = {}) {
+  burst(pos, { count: cnt = 80, speed = 4, size = 0.1, color = 0xffd9a0, life = 1.2, gravity = 6 } = {}) {
+    const oe = this.optEff(); const count = Math.max(6, Math.round(cnt * (oe >= 2 ? 0.4 : oe >= 1 ? 0.65 : 1)));
     const geo = new THREE.BufferGeometry();
     const p = new Float32Array(count * 3);
     const v = [];
@@ -544,9 +687,47 @@ function addDust(stage, area = [8, 5, 6], n = 220) {
 }
 
 // ───────────── сцена: сапёр ─────────────
+
+/** Друг за столом (режим «на двоих»): модель сидит рядом, но бомбы не видит. */
+function seatPartner(stage, partner, spec) {
+  if (!partner) return;
+  const cop = makeCop(spec.role, partner.nick || 'Друг', partner.cos);
+  cop.hit = 0;
+  cop.group.position.set(spec.pos[0], spec.pos[1], spec.pos[2]);
+  cop.group.rotation.y = spec.yaw; cop.baseY = spec.pos[1]; cop.baseYaw = spec.yaw;
+  stage.world.add(cop.group);
+  stage.partnerCop = cop; stage.partnerId = partner.id;
+  for (const o of spec.extra || []) stage.world.add(o);
+}
+
+/** Тело и бросок: корпус следует за взглядом, рука замахивается. */
+function animateCopBody(c, dt, t) {
+  c.throwT = Math.max(0, (c.throwT || 0) - dt * 1.8);
+  const sw = Math.sin((1 - c.throwT) * Math.PI);
+  if (c.throwT > 0 && c.arms[1]) c.arms[1].rotation.x = -2.4 * sw; else if (c.arms[1]) c.arms[1].rotation.x += (0 - c.arms[1].rotation.x) * Math.min(1, dt * 8);
+  const base = c.baseYaw || 0;
+  c.group.rotation.y = base + (c.yaw || 0) * 0.35 + (c.throwT > 0 ? -0.25 * sw : 0);
+  c.group.rotation.x = -(c.pitch || 0) * 0.18 + (c.throwT > 0 ? -0.2 * sw : 0);
+}
+
+function animatePartner(stage, dt, t) {
+  const c = stage.partnerCop; if (!c) return;
+  const k = 1 - Math.exp(-dt * 10);
+  c.yaw += (c.ty - c.yaw) * k; c.pitch += (c.tx - c.pitch) * k;
+  c.talk = c.speaking ? 0.5 + 0.5 * Math.sin(t * 18) : 0;
+  c.mouth.scale.y = 1 + c.talk * 3;
+  c.hit = Math.max(0, (c.hit || 0) - dt * 1.6);
+  c.group.position.y = c.baseY + (c.speaking ? Math.abs(Math.sin(t * 9)) * 0.012 : 0) + Math.sin(t * 1.3) * 0.004;
+  c.head.rotation.x = -c.pitch - 0.25 * c.hit;
+  c.head.rotation.y = c.yaw + (c.hit ? Math.sin(t * 40) * 0.12 * c.hit : 0);
+  animateCopBody(c, dt, t);
+  c.group.rotation.z = Math.sin(c.hit * 8) * 0.08 * c.hit;
+}
+
 export class DefuserStage extends Stage {
-  constructor(container, wiresData) {
+  constructor(container, wiresData, opts = {}) {
     super(container, { bloom: 0.55 });
+    this.meId = opts.me; this.throwScale = 1.6; this.partnerOpt = opts.partner || null;
     this.onSelect = null;
     this.selected = -1;
     this.hover = -1;
@@ -722,6 +903,7 @@ export class DefuserStage extends Stage {
   needShadow() { return this.cutDone || this.frame < 4; }
 
   update(dt, t) {
+    animatePartner(this, dt, t);
     if (this.alarm) { const on = Math.sin(t * 4) > 0.2; this.alarm.material.color.setHex(on ? 0xff2a1a : 0x4a0d08); this.alarmL.intensity = on ? 14 : 0; }
     this.controls.update();
     this.updateFx(dt);
@@ -758,8 +940,9 @@ export class DefuserStage extends Stage {
 
 // ───────────── сцена: разведчик ─────────────
 export class IntelStage extends Stage {
-  constructor(container) {
+  constructor(container, opts = {}) {
     super(container, { bloom: 0.6 });
+    this.meId = opts.me; this.throwScale = 1.2;
     this.onPaper = null;
     this.hoverPaper = false;
     this.flash = 0;
@@ -955,7 +1138,10 @@ export class IntelStage extends Stage {
 
   needShadow() { return this.frame < 4; }
 
+  getLook() { return { yaw: -this.px * 0.9, pitch: -this.py * 0.4 }; }
+
   update(dt, t) {
+    animatePartner(this, dt, t);
     this.updateFx(dt);
     // лёгкий параллакс по движению пальца/мыши
     const tx = this.px * 0.35; const ty = -this.py * 0.18;
@@ -1185,6 +1371,8 @@ export class PoliceStage extends DefuserStage {
     this.shadowDirty = 6;
   }
 
+  getLook() { const az = this.controls.getAzimuthalAngle?.() ?? 0, pol = this.controls.getPolarAngle?.() ?? Math.PI / 2; return { yaw: az, pitch: Math.PI / 2 - pol }; }
+
   setupLook() {
     const el = this.renderer.domElement;
     let drag = null;
@@ -1244,6 +1432,8 @@ export class PoliceStage extends DefuserStage {
       c.talk = c.speaking ? 0.5 + 0.5 * Math.sin(t * 18) : 0;
       c.mouth.scale.y = 1 + c.talk * 3;
       c.group.position.y = SEAT_Y + (c.speaking ? Math.abs(Math.sin(t * 9)) * 0.012 : 0);
+      c.hit = Math.max(0, (c.hit || 0) - dt * 1.6); c.head.rotation.x -= 0.25 * c.hit;
+      animateCopBody(c, dt, t);
     }
     super.update(dt, t);
   }

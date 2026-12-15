@@ -601,7 +601,7 @@ function newCode() {
 
 function roomSnapshot(room) {
   return {
-    code: room.code, host: room.host, hostPid: U(room.host)?.pid, name: room.name, public: !!room.public, mode: room.mode, phase: room.phase, round: room.round, bot: !!room.bot,
+    code: room.code, host: room.host, hostPid: U(room.host)?.pid, name: room.name, public: !!room.public, mode: room.mode, phase: room.phase, round: room.round, bot: !!room.bot, fill: !!room.fill,
     settings: room.settings, stats: room.stats,
     players: room.players.map((id) => ({ id, nick: U(id).nick, online: isOnline(id), bot: isBot(id), cos: U(id).cos || null })),
     serverNow: Date.now(),
@@ -615,7 +615,7 @@ function rolePayload(room, uid) {
   const p = g.puz;
   const base = {
     t: 'game.start', round: room.round, endsAt: g.endsAt, now: Date.now(),
-    partner: U(partnerOf(room, uid))?.nick || '?', mode: room.mode,
+    partner: U(partnerOf(room, uid))?.nick || '?', partnerId: partnerOf(room, uid), partnerCos: U(partnerOf(room, uid))?.cos || null, mode: room.mode,
   };
   if (room.mode === 3) {
     base.team = room.players.map((id) => ({ id, nick: U(id).nick, cos: U(id).cos || null, role: id === g.defuserId ? 'defuser' : id === g.deafId ? 'intel' : 'mute' }));
@@ -657,6 +657,7 @@ function leaveRoom(uid, { silent = false } = {}) {
   offlineTimers.delete(uid);
   if (!room) return;
   room.players = without(room.players, uid);
+  if (room.fill) { botCleanup(room); room.players = without(room.players, BOT_ID); room.fill = false; room.bot = false; }
   if (room.game && !room.game.done) { clearTimeout(room.game.timer); }
   room.game = null;
   room.phase = 'lobby';
@@ -762,19 +763,18 @@ function botCleanup(room) {
 
 /** Ответы бота идут строго по очереди, с «печатает…» и паузой, зависящей от длины. */
 function botSay(room, text, minDelay = 500, who = BOT_ID) {
-  const hid = humanOf(room);
-  if (!hid) return;
+  const hids = room.players.filter((id) => !isBot(id));
+  if (!hids.length) return;
   room.botQueue = (room.botQueue || Promise.resolve()).then(async () => {
     if (room.botDead) return;
-    const deaf = () => room.mode === 3 && room.phase === 'playing' && room.game && !room.game.done && room.game.deafId === hid;
-    if (!deaf()) sendTo(hid, { t: 'typing', on: true });
+    const deaf = (id) => room.mode === 3 && room.phase === 'playing' && room.game && !room.game.done && (room.game.deafId === id || room.game.defuserId === id);
+    for (const id of hids) if (!deaf(id)) sendTo(id, { t: 'typing', on: true });
     await new Promise((r) => setTimeout(r, Math.min(2600, minDelay + text.length * 16)));
     if (room.botDead) return;
     const msg = { from: who, nick: who === BOT2_ID ? BOT2_NICK : bot.BOT_NICK, text, ts: Date.now(), bot: true };
     room.chat.push(msg);
     if (room.chat.length > 100) room.chat.shift();
-    sendTo(hid, { t: 'typing', on: false });
-    if (!deaf()) sendTo(hid, { t: 'chat', msg }); // глухой человек сообщения ботов не читает
+    for (const id of hids) { sendTo(id, { t: 'typing', on: false }); if (!deaf(id)) sendTo(id, { t: 'chat', msg }); } // глухой человек сообщения ботов не читает
   });
 }
 
@@ -810,7 +810,29 @@ function bot3Cutter(room, idx) {
   const timer = setTimeout(() => { room.botPending = null; if (room.game === g && !g.done) finishGame(room, idx === g.puz.targetPos ? 'defused' : 'exploded', idx); }, 3000);
   room.botPending = { idx, timer };
 }
+function fillOnRoundStart(room) {
+  const g = room.game, p = g.puz, col = colorById(p.target).name;
+  room.botLayout = null; clearTimeout(room.botPending?.timer); room.botPending = null;
+  if (g.deafId === BOT_ID) botSay(room, `Я глухая, но записка у меня: резать нужно ${col} провод. Загадки: ${p.clues.map((c, i) => `${i + 1}) ${c.text}`).join(' ')}`, 600, BOT_ID);
+  else if (g.defuserId === BOT_ID) botSay(room, `Я дальтоник и вижу бомбу. Бирки слева направо: ${bot.describeWires(p)}. Покажите пальцами, какой резать.`, 600, BOT_ID);
+  else botSay(room, 'Я немая — покажу пальцами. Дальтоник, назови бирки слева направо, а глухой пусть расскажет записку.', 600, BOT_ID);
+}
+function fillOnChat(room, msg) {
+  const g = room.game; if (room.phase !== 'playing' || !g || g.done) return;
+  if (g.muteId === BOT_ID && msg.from === g.defuserId) {
+    const lay = bot.parseLayout(msg.text);
+    if (lay && !lay.partial && !lay.ambiguous) {
+      room.botLayout = lay.layout;
+      const sol = bot.solveFromLayout(g.puz, lay.layout);
+      if (sol.pos !== undefined) {
+        setTimeout(() => { if (room.game === g && !g.done) { g.gesture = sol.pos; for (const id of room.players) if (!isBot(id)) sendTo(id, { t: 'gesture', pos: sol.pos }); } }, 1500);
+        botSay(room, `Показываю пальцами: провод №${sol.pos + 1}. Режь!`, 300, BOT_ID);
+      } else botSay(room, 'Не сходится с загадками — проверь бирки слева направо.', 400, BOT_ID);
+    } else botSay(room, 'Не разобрала бирки. Скажи: слева направо — круг, квадрат, треугольник.', 400, BOT_ID);
+  }
+}
 function bot3OnRoundStart(room) {
+  if (room.fill) { fillOnRoundStart(room); return; }
   const g = room.game, p = g.puz, hid = humanOf(room);
   room.botLayout = null; room.botHeard = false;
   clearTimeout(room.botPending?.timer); room.botPending = null;
@@ -825,6 +847,7 @@ function bot3OnRoundStart(room) {
   }
 }
 function bot3OnChat(room, msg) {
+  if (room.fill) { fillOnChat(room, msg); return; }
   const g = room.game, hid = humanOf(room);
   if (room.phase !== 'playing' || !g || g.done) { if (room.phase === 'lobby') botSay(room, 'Нажми «Начать» — и операция пойдёт!'); return; }
   const p = g.puz;
@@ -848,6 +871,7 @@ function bot3OnChat(room, msg) {
 function bot3OnGesture(room, pos) {
   const g = room.game;
   if (!g || g.done || room.mode !== 3 || !room.bot) return;
+  if (room.fill && g.defuserId !== BOT_ID) return;
   if (pos < 0) { clearTimeout(room.botPending?.timer); room.botPending = null; return; }
   botSay(room, `Вижу ${pos + 1} пальц${pos === 0 ? 'ец' : 'а'} — режу провод №${pos + 1} через 3 секунды.`, 200, g.defuserId);
   bot3Cutter(room, pos);
@@ -1081,6 +1105,37 @@ H['room.bot3'] = (c, u) => {
   botSay(room, 'Привет! Нас трое: ты, я (Лиса) и Рекс. Роли выдаются случайно: глухой, немой, дальтоник. Нажми «Начать».');
 };
 
+// Бот-заполнитель: двое людей хотят играть втроём — добавляем Лису как третьего.
+H['room.addbot'] = (c, u) => {
+  const room = rooms.get(userRoom.get(u.id));
+  if (!room || room.host !== u.id) return toast(u.id, 'Добавить бота может только хозяин комнаты.');
+  if (room.phase !== 'lobby') return toast(u.id, 'Бота можно добавить только в лобби.');
+  if (room.bot) return toast(u.id, 'В этой комнате уже есть боты.');
+  if (room.mode !== 3) return toast(u.id, 'Сначала выберите режим «трое».');
+  if (room.players.length !== 2) return toast(u.id, room.players.length >= 3 ? 'В комнате уже трое.' : 'Бота добавляют, когда в комнате двое людей.');
+  room.players.push(BOT_ID); room.fill = true; room.bot = true; room.botDead = false; room.chat = [];
+  broadcastRoom(room);
+  for (const id of room.players) if (!isBot(id)) sendTo(id, { t: 'chat.history', list: [] });
+  botSay(room, 'Привет! Я Лиса — буду третьей в вашей команде. Роли выдаются случайно: глухой, немой, дальтоник. Нажмите «Начать».');
+};
+H['room.rmbot'] = (c, u) => {
+  const room = rooms.get(userRoom.get(u.id));
+  if (!room || room.host !== u.id || !room.fill) return;
+  if (room.phase !== 'lobby') return toast(u.id, 'Бота можно убрать только в лобби.');
+  botCleanup(room); room.players = without(room.players, BOT_ID); room.fill = false; room.bot = false;
+  broadcastRoom(room);
+};
+
+const THROW_KINDS = ['chips', 'soda', 'pizza', 'tomato', 'paper', 'donut'];
+const THROW_LINES = { chips: ['Эй, чипсы! Я это съем, не мешай.', 'Хрусть! Спасибо за чипсы.'], soda: ['Ой, газировка! Холодненькая.', 'Шшш… Кто трясёт банку?'], pizza: ['Пицца? Ну наконец-то нормальная еда.', 'Пиццей в напарника? Ладно, прощаю.'], tomato: ['Помидором?! Вот это точность.', 'Фу, помидор! Я тебе это припомню.'], paper: ['Бумажный шарик? Детский сад.', 'Эй, не отвлекай, мы бомбу обезвреживаем.'], donut: ['Пончик! Отличная идея.', 'Вкусный пончик, но давай по делу.'] };
+H['throw'] = (c, u, m) => {
+  const room = myRoom(u);
+  if (!room || !THROW_KINDS.includes(m.kind) || !room.players.includes(m.to) || m.to === u.id) return;
+  if (limited(`throw:${u.id}`, 6, 5000)) return;
+  for (const id of room.players) if (!isBot(id)) sendTo(id, { t: 'throw', from: u.id, to: m.to, kind: m.kind, nick: u.nick });
+  if (isBot(m.to) && room.bot) { const l = THROW_LINES[m.kind]; botSay(room, l[crypto.randomInt(l.length)], 900, m.to); }
+};
+
 H['room.leave'] = (c, u) => leaveRoom(u.id);
 
 const myRoom = (u) => rooms.get(userRoom.get(u.id));
@@ -1142,7 +1197,7 @@ H['room.invite'] = (c, u, m) => {
 };
 
 // В режиме на троих глухой не читает чат, а немой не пишет — во время раунда.
-const chatFor = (room, uid) => (room.mode === 3 && room.phase === 'playing' && room.game && room.game.deafId === uid ? room.chat.filter((m) => m.from === uid) : room.chat);
+const chatFor = (room, uid) => (room.mode === 3 && room.phase === 'playing' && room.game && !room.game.done && (room.game.deafId === uid || room.game.defuserId === uid) ? room.chat.filter((m) => m.from === uid) : room.chat);
 H['chat'] = (c, u, m) => {
   const room = myRoom(u);
   const text = cleanText(m.text, 300);
@@ -1154,7 +1209,7 @@ H['chat'] = (c, u, m) => {
   room.chat.push(msg);
   if (room.chat.length > 100) room.chat.shift();
   for (const id of room.players) {
-    if (live && g.deafId === id && id !== u.id) continue;
+    if (live && (g.deafId === id || g.defuserId === id) && id !== u.id) continue;
     sendTo(id, { t: 'chat', msg });
   }
   if (room.bot) botOnChat(room, msg);
@@ -1192,7 +1247,7 @@ H['gesture'] = (c, u, m) => {
 // Поворот головы (камера игрока) — другим в комнате.
 H['look'] = (c, u, m) => {
   const room = myRoom(u);
-  if (!room || room.mode !== 3) return;
+  if (!room) return;
   const yaw = Math.max(-3.2, Math.min(3.2, Number(m.yaw) || 0));
   const pitch = Math.max(-1.2, Math.min(1.2, Number(m.pitch) || 0));
   for (const id of room.players) if (id !== u.id) sendTo(id, { t: 'look', id: u.id, yaw, pitch });

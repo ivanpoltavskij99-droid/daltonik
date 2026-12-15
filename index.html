@@ -116,9 +116,10 @@
             <div class="set-row"><span>Качество</span><button class="btn small q-btn" type="button" data-label="q"></button></div>
             <div class="set-row"><span>Тени</span><button class="btn small" id="set-shadows" type="button"></button></div>
             <div class="set-row"><span>Эффекты (свечение, плёнка)</span><button class="btn small" id="set-fx" type="button"></button></div>
+            <div class="set-row"><span>⚡ Оптимизация</span><button class="btn small" id="set-opt" type="button"></button></div>
             <div class="set-row"><span>Лимит кадров</span><button class="btn small" id="set-fps" type="button"></button></div>
             <div class="set-row"><span>Показывать FPS</span><button class="btn small" id="set-showfps" type="button"></button></div>
-            <p class="muted small">«Авто» само снижает разрешение, если телефон не тянет. «Ультра» — для мощных устройств. Лимит 30 кадров экономит батарею.</p>
+            <p class="muted small">«Авто» само снижает разрешение, если телефон не тянет. «Ультра» — для мощных устройств. Лимит 30 кадров экономит батарею.<br>⚡ Оптимизация не делает картинку «квадратной»: она реже обновляет тени, облегчает свечение и частицы, ограничивает кадры в спокойных сценах. «Умная» включается сама, только когда не хватает FPS; «Макс» работает всегда.</p>
           </div>
           <div class="hp hidden" data-p="snd">
             <div class="set-row"><span>Звук</span><button class="btn small" id="btn-mute" type="button">🔊</button></div>
@@ -185,6 +186,7 @@
         <div class="row start-row">
           <button class="btn primary big" id="btn-start">▶ Начать</button>
           <button class="btn big mic-btn" id="btn-mic">🎤 Голос</button>
+          <button class="btn big hidden" id="btn-addbot">🤖 Добавить бота</button>
         </div>
       </div>
       <div class="card chat-card"><h3>Чат комнаты</h3><div class="chat" id="chat-lobby"></div></div>

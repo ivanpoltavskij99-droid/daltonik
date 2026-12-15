@@ -239,6 +239,7 @@ function onMsg(m) {
     case 'typing': S.typing = !!m.on; renderChat(); break;
     case 'chat.history': S.chat = m.list || []; renderChat(); break;
     case 'chat': addChat(m.msg); break;
+    case 'throw': onThrow(m); break;
     case 'game.start': onGameStart(m); break;
     case 'game.result': onResult(m); break;
     case 'rtc': onRtc(m); break;
@@ -256,6 +257,8 @@ function show(id) {
 }
 function disposeStage() { try { S.stage?.dispose(); } catch (e) { console.error(e); } S.stage = null; S.stageKey = ''; }
 
+const soloBot = (r) => !!(r && r.bot && !r.fill);
+function partnerOf(g) { return g && g.partnerId ? { id: g.partnerId, nick: g.partner, cos: g.partnerCos } : null; }
 function ensureStage(kind, key = '') {
   const want = `${kind}:${key}`;
   if (S.stageKey === want && (S.stage || !Scenes)) return;
@@ -267,8 +270,8 @@ function ensureStage(kind, key = '') {
   if (!Scenes) return;
   try {
     if (kind === 'menu') S.stage = new Scenes.MenuStage(host);
-    else if (kind === 'defuser') { S.stage = new Scenes.DefuserStage(host, S.game.wires); S.stage.onSelect = onWireSelect; }
-    else if (kind === 'intel') { S.stage = new Scenes.IntelStage(host); S.stage.onPaper = openPaper; }
+    else if (kind === 'defuser') { S.stage = new Scenes.DefuserStage(host, S.game.wires, { me: 'me' }); S.stage.onSelect = onWireSelect; S.stage.setPartner?.(partnerOf(S.game)); }
+    else if (kind === 'intel') { S.stage = new Scenes.IntelStage(host, { me: 'me' }); S.stage.onPaper = openPaper; S.stage.setPartner?.(partnerOf(S.game)); }
     else if (kind === 'police') {
       const g = S.game;
       S.stage = new Scenes.PoliceStage(host, { role: g.role, team: g.team, me: g.me, wires: g.wires });
@@ -576,6 +579,7 @@ function onDm(msg) {
 // ───────────── комната ─────────────
 $('#btn-bot').addEventListener('click', () => send('room.bot'));
 $('#btn-bot3').addEventListener('click', () => send('room.bot3'));
+$('#btn-addbot').addEventListener('click', () => send(S.room?.fill ? 'room.rmbot' : 'room.addbot'));
 
 // ───────────── вкладка «Комнаты» ─────────────
 let roomsTimer = null;
@@ -654,7 +658,7 @@ function renderRoomInvites() {
   const r = S.room;
   if (!r || !S.me) return;
   const rf = $('#room-friends'); rf.replaceChildren();
-  const waiting = r.players.length < maxP(r) && !r.bot;
+  const waiting = r.players.length < maxP(r) && !soloBot(r);
   $('#invite-card').classList.toggle('hidden', !waiting);
   if (!waiting) return;
   const fr = S.friends.friends.slice().sort((a, b) => Number(b.online) - Number(a.online));
@@ -674,9 +678,15 @@ function renderRoom() {
   const r = S.room;
   if (!r || !S.me) return;
   $('#room-code').textContent = r.code;
-  $('#room-name').textContent = r.bot ? (maxP(r) === 3 ? 'Игра с ботами Лисой и Рексом' : 'Игра с ботом Лисой') : (r.name || 'Комната');
-  $('#btn-mic').textContent = r.bot ? '🎤 Говорить с Лисой' : voice.on ? '🎤 Микрофон включён' : '🎤 Включить микрофон';
-  $('#btn-copy').classList.toggle('hidden', !!r.bot); $('#btn-copycode').classList.toggle('hidden', !!r.bot);
+  $('#room-name').textContent = soloBot(r) ? (maxP(r) === 3 ? 'Игра с ботами Лисой и Рексом' : 'Игра с ботом Лисой') : (r.name || 'Комната');
+  updateMicButtons();
+  {
+    const hostMe = r.host === S.me.id, ab = $('#btn-addbot');
+    const can = hostMe && maxP(r) === 3 && !S.local && r.phase === 'lobby' && (r.fill || (!r.bot && r.players.length === 2));
+    ab.classList.toggle('hidden', !can);
+    ab.textContent = r.fill ? '🤖 Убрать бота' : '🤖 Добавить бота';
+  }
+  $('#btn-copy').classList.toggle('hidden', soloBot(r)); $('#btn-copycode').classList.toggle('hidden', soloBot(r));
   const isHost = r.host === S.me.id;
   const box = $('#room-players'); box.replaceChildren();
   const max = maxP(r);
@@ -689,11 +699,11 @@ function renderRoom() {
   for (let i = 0; i < max; i++) box.append(slot(r.players[i]));
   $('#room-wait').classList.toggle('hidden', r.players.length >= max);
   $('#room-wait').textContent = max === 3 ? 'Нужны трое: глухой, немой и дальтоник. Друзья заходят по ссылке или коду.' : 'Ждём второго игрока. Он может зайти по ссылке или коду комнаты.';
-  for (const id of ['mode-label', 'mode-seg']) $(`#${id}`).classList.toggle('hidden', !!r.bot || !!S.local);
+  for (const id of ['mode-label', 'mode-seg']) $(`#${id}`).classList.toggle('hidden', soloBot(r) || !!S.local);
   $$('#mode-seg button').forEach((b) => { b.classList.toggle('active', Number(b.dataset.m) === max); b.disabled = !isHost || r.phase !== 'lobby'; });
   renderRoomInvites();
   $$('#time-seg button').forEach((b) => { b.classList.toggle('active', Number(b.dataset.t) === r.settings.time); b.disabled = !isHost || r.phase !== 'lobby'; });
-  for (const id of ['vis-label', 'vis-seg']) $(`#${id}`).classList.toggle('hidden', !!r.bot);
+  for (const id of ['vis-label', 'vis-seg']) $(`#${id}`).classList.toggle('hidden', soloBot(r));
   $$('#vis-seg button').forEach((b) => { b.classList.toggle('active', (b.dataset.v === '1') === !!r.public); b.disabled = !isHost || r.phase !== 'lobby'; });
   const start = $('#btn-start');
   if (r.phase === 'result') { start.textContent = '↻ Следующий раунд'; start.disabled = r.players.length < max; }
@@ -761,12 +771,63 @@ function onGameStart(m) {
   S.game = m; S.result = null; S.sel = -1;
   S.serverOffset = m.now - Date.now();
   document.body.classList.toggle('mute-role', m.mode === 3 && m.role === 'mute');
-  if (m.mode === 3 && m.role === 'mute') micOff();
+  if (m.mode === 3 && m.role === 'mute') { micOff(); if (voice.mode === 'talk') toast('Вы немой в этом раунде: микрофон временно не передаётся 🤐', { ttl: 3000 }); }
   applyHear();
   closeOverlays();
   $('#vignette').className = '';
   route();
   buildHud();
+  $('#hud-chat-wrap').classList.toggle('hidden', m.mode === 3 && m.role === 'defuser');
+  buildThrow();
+}
+
+// ───────────── бросаем предметы ─────────────
+const THROW_ITEMS = [['chips', '🍟', 'чипсы'], ['soda', '🥤', 'газировку'], ['pizza', '🍕', 'пиццу'], ['tomato', '🍅', 'помидор'], ['paper', '📄', 'бумажный комок'], ['donut', '🍩', 'пончик']];
+const throwSt = { to: null, last: 0, open: false };
+function throwTargets() {
+  const g = S.game; if (!g) return [];
+  if (g.mode === 3) return (g.team || []).filter((p) => p.id !== g.me).map((p) => ({ id: p.id, nick: p.nick }));
+  return g.partnerId ? [{ id: g.partnerId, nick: g.partner }] : [];
+}
+function buildThrow() {
+  $('#throw-box')?.remove();
+  const tg = throwTargets(); if (!tg.length) return;
+  if (!tg.some((t) => t.id === throwSt.to)) throwSt.to = tg[0].id;
+  const box = h('div', { id: 'throw-box', class: 'throw-box' });
+  const panel = h('div', { class: 'throw-panel hidden' });
+  const render = () => {
+    panel.replaceChildren();
+    if (tg.length > 1) panel.append(h('div', { class: 'throw-targets' }, tg.map((t) => h('button', { class: `btn mini${t.id === throwSt.to ? ' primary' : ''}`, onclick: () => { throwSt.to = t.id; render(); } }, t.nick))));
+    panel.append(h('div', { class: 'throw-items' }, THROW_ITEMS.map(([k, ic, nm]) => h('button', { class: 'btn throw-it', title: nm, onclick: () => doThrow(k) }, ic))));
+  };
+  render();
+  const tgl = h('button', { class: 'icon-btn', title: 'Бросить в друга', onclick: () => { panel.classList.toggle('hidden'); } }, '🎯');
+  box.append(panel, tgl);
+  $('#screen-game').append(box);
+}
+function doThrow(kind) {
+  const now = Date.now();
+  if (now - throwSt.last < 1200) return;
+  if (!throwSt.to) return;
+  throwSt.last = now;
+  send('throw', { to: throwSt.to, kind });
+  const bx = $('#throw-box'); bx?.classList.add('cool'); setTimeout(() => bx?.classList.remove('cool'), 1200);
+}
+function splat(ic) {
+  const d = h('div', { class: 'splat' }, ic); document.body.append(d);
+  setTimeout(() => d.classList.add('fade'), 900); setTimeout(() => d.remove(), 1700);
+}
+function onThrow(m) {
+  const g = S.game; if (!g || !S.me) return;
+  const key = (id) => (id === S.me.id ? 'me' : id);
+  const info = THROW_ITEMS.find((x) => x[0] === m.kind);
+  if (S.stage?.throwItem) {
+    // в 3p сцена знает себя по g.me, в 2p — по 'me'
+    const k3 = (id) => (g.mode === 3 ? id : key(id));
+    try { S.stage.throwItem(m.kind, k3(m.from), k3(m.to)); } catch (e) { console.error(e); }
+  }
+  if (m.to === S.me.id) setTimeout(() => splat(info ? info[1] : '🎯'), 1250);
+  if (m.to === S.me.id) toast(`${m.nick} бросил(а) в вас ${info ? info[1] : '🎯'}`, { ttl: 1800 });
 }
 
 function buildHud() {
@@ -927,12 +988,25 @@ syncMute();
 const voice = { stream: null, track: null, on: false, peers: new Map(), early: new Map(), hiAt: new Map(), ice: [{ urls: 'stun:stun.l.google.com:19302' }], meters: new Map(), ctx: null };
 const isHost = () => !!S.room && S.room.host === S.me?.id;
 const liveRole = () => (S.room?.mode === 3 && S.room.phase === 'playing' && S.game?.mode === 3 && !S.result ? S.game.role : null);
-const canTalk = () => liveRole() !== 'mute';
-const canHear = () => liveRole() !== 'intel';
+// Три режима микрофона (как в Standoff 2): off — ни слышно, ни говорить; listen — слышите, но вас нет; talk — слышите и говорите.
+const MIC_MODES = {
+  off: { icon: '🔇', name: 'Выключен', desc: 'Вы не слышите друзей и они не слышат вас' },
+  listen: { icon: '🎧', name: 'Только слушать', desc: 'Вы слышите друзей, вас не слышно' },
+  talk: { icon: '🎤', name: 'Слушать и говорить', desc: 'Вы слышите друзей и вас слышат' },
+};
+voice.mode = (() => { try { const v = localStorage.getItem('pref:micmode'); return MIC_MODES[v] ? v : 'listen'; } catch { return 'listen'; } })();
+const canTalk = () => voice.mode === 'talk' && liveRole() !== 'mute';
+const canHear = () => voice.mode !== 'off' && liveRole() !== 'intel';
 
 function updateMicButtons() {
-  for (const id of ['btn-mic', 'btn-mic2']) { $(`#${id}`).classList.toggle('on', voice.on || speech.on); $(`#${id}`).classList.toggle('off', !canTalk()); }
-  if (S.room && !S.room.bot) $('#btn-mic').textContent = voice.on ? '🎤 Микрофон включён' : '🎤 Включить микрофон';
+  const md = MIC_MODES[voice.mode], talking = voice.on || speech.on;
+  for (const id of ['btn-mic', 'btn-mic2']) {
+    const el = $(`#${id}`);
+    el.classList.toggle('on', talking); el.classList.toggle('listen', voice.mode === 'listen'); el.classList.toggle('off', voice.mode === 'off' || liveRole() === 'mute');
+    el.dataset.mode = voice.mode; el.title = `Микрофон: ${md.name}`;
+  }
+  $('#btn-mic2').textContent = md.icon;
+  $('#btn-mic').textContent = `${md.icon} ${md.name}`;
 }
 function applyHear() { for (const p of voice.peers.values()) p.audio.muted = !canHear(); updateMicButtons(); }
 
@@ -988,7 +1062,7 @@ function newPeer(id) {
     meter(id, stream);
   };
   pc.onconnectionstatechange = () => {
-    if (pc.connectionState === 'connected' && !peer.announced) { peer.announced = true; const n = S.room?.players.find((x) => x.id === id)?.nick; if (n) toast(`🔊 Голосовая связь с ${n}: слышите друг друга${voice.on ? '' : ' (ваш микрофон выключен)'}`, { ttl: 3500 }); }
+    if (pc.connectionState === 'connected' && !peer.announced) { peer.announced = true; const n = S.room?.players.find((x) => x.id === id)?.nick; if (n) toast(`🔊 Голосовая связь с ${n}: ${voice.mode === 'talk' ? 'слышите друг друга' : voice.mode === 'listen' ? 'вы слышите его, вас не слышно' : 'ваш микрофон выключен'}`, { ttl: 3500 }); }
     if (pc.connectionState === 'failed') setTimeout(voiceSync, 1500);
     // «disconnected» бывает при смене сети (Wi‑Fi ↔ мобильный): если не восстановилось за 5 с — пересоздаём связь
     if (pc.connectionState === 'disconnected') setTimeout(() => { if (voice.peers.get(id) === peer && pc.connectionState === 'disconnected') { dropPeer(id); voiceSync(); } }, 5000);
@@ -1010,7 +1084,7 @@ async function startPeer(id) {
 async function flushIce(peer) { for (const c of peer.pending) { try { await peer.pc.addIceCandidate(c); } catch { /* ok */ } } peer.pending = []; }
 async function onRtc(m) {
   const id = m.from, d = m.data || {};
-  if (!id || !S.room || S.room.bot || !S.me) return;
+  if (!id || !S.room || soloBot(S.room) || !S.me) return;
   try {
     if (d.kind === 'hi') { if (S.me.id < id) await startPeer(id); }
     else if (d.kind === 'offer') {
@@ -1035,7 +1109,7 @@ async function onRtc(m) {
 /** Согласовать соединения с теми, кто сейчас в комнате. Инициатор — игрок с меньшим ID. */
 function voiceSync() {
   const r = S.room;
-  if (S.local || !r || r.bot || !S.me) { for (const id of [...voice.peers.keys()]) dropPeer(id); return; }
+  if (S.local || !r || soloBot(r) || !S.me) { for (const id of [...voice.peers.keys()]) dropPeer(id); return; }
   const ids = r.players.filter((p) => p.id !== S.me.id && p.online && !p.bot).map((p) => p.id);
   for (const id of [...voice.peers.keys()]) if (!ids.includes(id)) dropPeer(id);
   for (const id of ids) {
@@ -1045,7 +1119,7 @@ function voiceSync() {
     else if (Date.now() - (voice.hiAt.get(id) || 0) > 3000) { voice.hiAt.set(id, Date.now()); send('rtc', { to: id, data: { kind: 'hi' } }); }
   }
 }
-setInterval(() => { if (S.room && !S.room.bot) voiceSync(); }, 6000);
+setInterval(() => { if (S.room && !soloBot(S.room)) voiceSync(); }, 6000);
 addEventListener('pointerup', () => { ensureCtx(); for (const p of voice.peers.values()) p.audio.play?.().catch(() => {}); }, { passive: true });
 
 function micOff() {
@@ -1056,25 +1130,58 @@ function micOff() {
   voice.stream = null; voice.track = null; unmeter('me'); updateMicButtons();
 }
 function stopVoice() { micOff(); for (const id of [...voice.peers.keys()]) dropPeer(id); voice.early.clear(); updateMicButtons(); }
-async function toggleMic() {
+/** Захват микрофона. Возвращает true, если звук пошёл. */
+async function micStart() {
   sfx.init(); ensureCtx();
-  if (!canTalk()) { toast('Вы немой: говорить в микрофон нельзя 🤐 — показывайте жестами.'); return; }
-  if (voice.on) { micOff(); toast('Микрофон выключен. Вы по-прежнему слышите остальных.'); return; }
-  if (!navigator.mediaDevices?.getUserMedia) { toast('Браузер не даёт доступ к микрофону (нужно HTTPS-соединение). Слушать других можно и без него.', { err: true, ttl: 6000 }); return; }
+  if (voice.on && voice.track?.readyState === 'live') return true;
+  if (!navigator.mediaDevices?.getUserMedia) { toast('Браузер не даёт доступ к микрофону (нужен HTTPS). Слушать других можно и без него.', { err: true, ttl: 6000 }); return false; }
   try {
     try { voice.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }); }
     catch (e) { if (e?.name === 'NotAllowedError' || e?.name === 'NotFoundError') throw e; voice.stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
   } catch (e) {
     const why = e?.name === 'NotAllowedError' ? 'Микрофон запрещён: разрешите его в настройках браузера/приложения для этого сайта.'
       : e?.name === 'NotFoundError' ? 'Микрофон не найден на устройстве.' : 'Не удалось включить микрофон.';
-    toast(`${why} Слушать других можно и без него.`, { err: true, ttl: 6000 }); return;
+    toast(`${why} Включён режим «Только слушать».`, { err: true, ttl: 6000 }); return false;
   }
   voice.track = voice.stream.getAudioTracks()[0]; voice.on = true;
-  voice.track.onended = () => { if (voice.on) { micOff(); toast('Микрофон отключился (его занял другой звук или приложение). Включите снова.', { err: true }); } };
+  voice.track.onended = () => { if (voice.on) { micOff(); setMicMode('listen', { quiet: true }); toast('Микрофон отключился (его занял другой звук или приложение). Выберите «Слушать и говорить» снова.', { err: true }); } };
   for (const p of voice.peers.values()) attachTrack(p);
   meter('me', voice.stream);
-  updateMicButtons();
-  toast(S.room?.players.length > 1 ? 'Микрофон включён — вас слышат.' : 'Микрофон включён. Вас услышат, как только зайдёт друг.');
+  return true;
+}
+/** Переключение режима. В комнатах с ботом «говорить» = распознавание речи → текст. */
+async function setMicMode(mode, { quiet = false } = {}) {
+  if (!MIC_MODES[mode]) return;
+  sfx.init(); ensureCtx();
+  if (mode === 'talk' && liveRole() === 'mute') { toast('Вы немой: говорить нельзя 🤐 — показывайте жестами. Включён режим «Только слушать».'); mode = 'listen'; }
+  if (mode === 'talk') {
+    if (soloBot(S.room)) { voice.mode = 'talk'; if (!speech.on) toggleSpeech(); if (!speech.on) mode = 'listen'; }
+    else if (!(await micStart())) mode = 'listen';
+  }
+  voice.mode = mode;
+  try { localStorage.setItem('pref:micmode', mode); } catch { /* ok */ }
+  if (mode !== 'talk') { micOff(); if (speech.on) stopSpeech(); }
+  for (const p of voice.peers.values()) attachTrack(p);
+  applyHear();
+  if (!quiet) toast(`${MIC_MODES[mode].icon} ${MIC_MODES[mode].name}: ${MIC_MODES[mode].desc}.`, { ttl: 3200 });
+}
+function openMicMenu(anchor) {
+  document.getElementById('mic-menu')?.remove();
+  const menu = document.createElement('div'); menu.id = 'mic-menu';
+  const close = () => { menu.remove(); document.removeEventListener('pointerdown', away, true); };
+  const away = (e) => { if (!menu.contains(e.target) && e.target !== anchor) close(); };
+  for (const [key, md] of Object.entries(MIC_MODES)) {
+    const b = document.createElement('button');
+    b.className = `mm${voice.mode === key ? ' sel' : ''}`;
+    b.innerHTML = `<span class="mi">${md.icon}</span><span class="mt"><b>${md.name}</b><small>${md.desc}</small></span><span class="ck">${voice.mode === key ? '✓' : ''}</span>`;
+    b.addEventListener('click', () => { close(); setMicMode(key); });
+    menu.appendChild(b);
+  }
+  document.body.appendChild(menu);
+  const r = anchor.getBoundingClientRect(), mh = menu.offsetHeight, mw = menu.offsetWidth;
+  menu.style.left = `${Math.max(6, Math.min(innerWidth - mw - 6, r.right - mw))}px`;
+  menu.style.top = `${r.top - mh - 6 > 6 ? r.top - mh - 6 : Math.min(innerHeight - mh - 6, r.bottom + 6)}px`;
+  setTimeout(() => document.addEventListener('pointerdown', away, true), 0);
 }
 // ───────────── голос с ботом: распознавание речи → текст → ответ Лисы письменно ─────────────
 const speech = { rec: null, on: false };
@@ -1089,7 +1196,7 @@ function toggleSpeech() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { toast('Распознавание речи не поддерживается этим браузером. В Chrome/Edge и Safari работает; в части приложений — нет. Пишите в чат.', { err: true, ttl: 7000 }); return; }
   if (!canTalk()) { toast('Вы немой: говорить нельзя 🤐 — показывайте жестами.'); return; }
-  if (speech.on) { stopSpeech(); toast('Микрофон выключен'); return; }
+  if (speech.on) { stopSpeech(); return; }
   const rec = new SR();
   rec.lang = 'ru-RU'; rec.continuous = true; rec.interimResults = true;
   const live = $('#speech-live');
@@ -1111,17 +1218,18 @@ function toggleSpeech() {
   live.textContent = '🎤 слушаю…'; live.classList.remove('hidden');
   updateMicButtons();
 }
-const micClick = () => (S.room?.bot ? toggleSpeech() : toggleMic());
+const micClick = (e) => openMicMenu(e.currentTarget);
 // поворот головы: шлём камеру игрока остальным в комнате
 let lastLook = { yaw: 9, pitch: 9 };
 setInterval(() => {
-  if (!S.game || S.game.mode !== 3 || S.result || !S.stage?.getLook) return;
+  if (!S.game || S.result || !S.stage?.getLook) return;
   const l = S.stage.getLook();
   if (Math.abs(l.yaw - lastLook.yaw) + Math.abs(l.pitch - lastLook.pitch) < 0.02) return;
   lastLook = l; send('look', { yaw: +l.yaw.toFixed(3), pitch: +l.pitch.toFixed(3) });
-}, 200);
+}, 120);
 $('#btn-mic').addEventListener('click', micClick);
 $('#btn-mic2').addEventListener('click', micClick);
+updateMicButtons();
 
 // ───────────── старт ─────────────
 $('#chat-toggle').addEventListener('click', () => {}, { passive: true });
@@ -1231,6 +1339,7 @@ function syncSettings() {
   $('.q-btn[data-label]').textContent = QNAMES[qpref];
   $('#set-shadows').textContent = onoff(prefs.get('shadows', '1'));
   $('#set-fx').textContent = onoff(prefs.get('fx', '1'));
+  $('#set-opt').textContent = { 0: 'Выкл', 1: 'Умная', 2: 'Макс' }[prefs.get('opt', '0')] || 'Выкл';
   const cap = prefs.get('fpscap', '0'); $('#set-fps').textContent = cap === '0' ? 'Без лимита' : `${cap} FPS`;
   $('#set-showfps').textContent = onoff(prefs.get('showfps', '1'));
   $('#fps').style.display = prefs.get('showfps', '1') === '1' ? '' : 'none';
@@ -1241,6 +1350,7 @@ function syncSettings() {
 }
 const reGfx = () => { S.stage?.setPref?.(qpref); syncSettings(); };
 $('#set-shadows').addEventListener('click', () => { prefs.set('shadows', prefs.get('shadows', '1') === '1' ? '0' : '1'); reGfx(); });
+$('#set-opt').addEventListener('click', () => { prefs.set('opt', String((Number(prefs.get('opt', '0')) + 1) % 3)); reGfx(); });
 $('#set-fx').addEventListener('click', () => { prefs.set('fx', prefs.get('fx', '1') === '1' ? '0' : '1'); reGfx(); });
 $('#set-fps').addEventListener('click', () => { const o = ['0', '30', '45', '60']; prefs.set('fpscap', o[(o.indexOf(prefs.get('fpscap', '0')) + 1) % o.length]); syncSettings(); });
 $('#set-showfps').addEventListener('click', () => { prefs.set('showfps', prefs.get('showfps', '1') === '1' ? '0' : '1'); syncSettings(); });

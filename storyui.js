@@ -506,8 +506,6 @@ export function createStoryUI(ctx) {
     const act = (label, fn) => h('button', { class: 'btn small', onclick: () => { fn(); save(); status(); toast(`✔ ${label}`, { ttl: 1800 }); } }, label);
     const info = h('div', { class: 'st', id: 'dev-info' });
     const status = () => { info.textContent = `₽ ${P.money} · БТ ${P.bt} · пройдено миссий: ${P.done.length}/${L.MISSIONS.filter((m) => !m.free).length} · предметов: ${P.items.length} · косметики: ${P.cosOwned.length}`; };
-    const row = (title, ...btns) => h('div', { class: 'dev-row' }, h('b', {}, title), h('div', { class: 'dev-btns' }, btns));
-    const cases = L.CASES.map((c) => act(`${c.guilty ? '🔴' : '🟢'} ${c.title}`, () => { $('#dev-overlay')?.remove(); close(); run = { m: { id: 'dev', title: 'Тест допроса', reward: 0, steps: [{ type: 'interrogate', caseId: c.id }] }, i: 0, share: 1 }; startQuiz({ type: 'interrogate', caseId: c.id }); }));
     const plot = () => { for (const m of L.MISSIONS) if (!m.free && !P.done.includes(m.id)) { P.done.push(m.id); P.money += m.reward || 0; P.bt += m.bt || 0; } P.stats.bombs += 5; P.stats.arrests += 3; };
     const CMDS = {
       plot: ['пройти весь сюжет', () => { plot(); return 'Сюжет пройден.'; }],
@@ -522,24 +520,19 @@ export function createStoryUI(ctx) {
       case: ['case id — запустить допрос (id: ' + L.CASES.map((c) => c.id).join(', ') + ')', (a) => { const c = L.CASE_BY_ID[a[0]]; if (!c) return 'Нет такого дела. Список: ' + L.CASES.map((x) => x.id).join(', '); $('#dev-overlay')?.remove(); close(); run = { m: { id: 'dev', title: 'Тест допроса', reward: 0, steps: [{ type: 'interrogate', caseId: c.id }] }, i: 0, share: 1 }; startQuiz({ type: 'interrogate', caseId: c.id }); return ''; }],
       help: ['список команд', () => Object.entries(CMDS).map(([k, v]) => `${k} — ${v[0]}`).join('\n')],
     };
-    const out = h('pre', { class: 'dev-out' }, 'Введите команду и нажмите Enter. help — список команд.');
+    const out = h('pre', { class: 'dev-out' }, 'Введите команду и нажмите Enter.');
     const runCmd = (txt) => {
       const [name, ...args] = String(txt).trim().replace(/^\//, '').split(/\s+/); if (!name) return;
       const c = CMDS[name.toLowerCase()];
       if (!c) { out.textContent = `Неизвестная команда «${name}». Введите help.`; return; }
       const res = c[1](args); save(); status(); out.textContent = res || 'ОК';
     };
-    const inp = h('input', { class: 'dev-in', placeholder: 'команда: plot, money 5000, bt 10, all, help…', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' });
+    const inp = h('input', { class: 'dev-in', placeholder: 'введите команду…', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' });
     inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { runCmd(inp.value); inp.value = ''; } });
     const ov = h('div', { id: 'dev-overlay' }, h('div', { class: 'dev-box' },
-      h('div', { class: 'dev-head' }, h('h2', {}, '🛠 Меню разработчика'), h('button', { class: 'btn small', onclick: () => ov.remove() }, '✕ Закрыть')),
+      h('div', { class: 'dev-head' }, h('h2', {}, '🛠 Разработчик'), h('button', { class: 'btn small', onclick: () => ov.remove() }, '✕')),
       info,
       h('div', { class: 'dev-cmd' }, inp, h('button', { class: 'btn small primary', onclick: () => { runCmd(inp.value); inp.value = ''; } }, '▶')), out,
-      row('Деньги ₽', act('+1 000', () => { P.money += 1000; }), act('+10 000', () => { P.money += 10000; }), act('+100 000', () => { P.money += 100000; }), act('+1 000 000', () => { P.money += 1000000; }), act('Обнулить', () => { P.money = 0; })),
-      row('БТокины', act('+10 БТ', () => { P.bt += 10; }), act('+100 БТ', () => { P.bt += 100; }), act('+1000 БТ', () => { P.bt += 1000; }), act('Обнулить', () => { P.bt = 0; })),
-      row('Сюжет', act('Пройти весь сюжет', () => { for (const m of L.MISSIONS) if (!m.free && !P.done.includes(m.id)) { P.done.push(m.id); P.money += m.reward || 0; P.bt += m.bt || 0; } P.stats.bombs += 5; P.stats.arrests += 3; }), act('Открыть следующую миссию', () => { const m = L.MISSIONS.find((x) => !x.free && !P.done.includes(x.id)); if (m) P.done.push(m.id); }), act('Сбросить сюжет', () => { P.done = []; P.seen = []; })),
-      row('Снаряжение', act('Все предметы', () => { P.items = L.ITEMS.map((i) => i.id); }), act('Вся косметика', () => { P.cosOwned = L.COSMETICS.map((c) => c.id); }), act('Забрать всё', () => { P.items = []; P.cosOwned = ['hat_cap', 'gl_none', 'un_navy']; })),
-      row('Допросы (запустить дело)', ...cases),
     ));
     document.body.append(ov); status();
   }
