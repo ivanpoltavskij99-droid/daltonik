@@ -777,7 +777,7 @@ function onGameStart(m) {
   $('#vignette').className = '';
   route();
   buildHud();
-  $('#hud-chat-wrap').classList.toggle('hidden', m.mode === 3 && m.role === 'defuser');
+  $('#hud-chat-wrap').classList.remove('hidden');
   buildThrow();
 }
 

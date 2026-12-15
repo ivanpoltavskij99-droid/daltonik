@@ -767,7 +767,7 @@ function botSay(room, text, minDelay = 500, who = BOT_ID) {
   if (!hids.length) return;
   room.botQueue = (room.botQueue || Promise.resolve()).then(async () => {
     if (room.botDead) return;
-    const deaf = (id) => room.mode === 3 && room.phase === 'playing' && room.game && !room.game.done && (room.game.deafId === id || room.game.defuserId === id);
+    const deaf = (id) => room.mode === 3 && room.phase === 'playing' && room.game && !room.game.done && (room.game.deafId === id);
     for (const id of hids) if (!deaf(id)) sendTo(id, { t: 'typing', on: true });
     await new Promise((r) => setTimeout(r, Math.min(2600, minDelay + text.length * 16)));
     if (room.botDead) return;
@@ -1197,7 +1197,7 @@ H['room.invite'] = (c, u, m) => {
 };
 
 // В режиме на троих глухой не читает чат, а немой не пишет — во время раунда.
-const chatFor = (room, uid) => (room.mode === 3 && room.phase === 'playing' && room.game && !room.game.done && (room.game.deafId === uid || room.game.defuserId === uid) ? room.chat.filter((m) => m.from === uid) : room.chat);
+const chatFor = (room, uid) => (room.mode === 3 && room.phase === 'playing' && room.game && !room.game.done && (room.game.deafId === uid) ? room.chat.filter((m) => m.from === uid) : room.chat);
 H['chat'] = (c, u, m) => {
   const room = myRoom(u);
   const text = cleanText(m.text, 300);
@@ -1209,7 +1209,7 @@ H['chat'] = (c, u, m) => {
   room.chat.push(msg);
   if (room.chat.length > 100) room.chat.shift();
   for (const id of room.players) {
-    if (live && (g.deafId === id || g.defuserId === id) && id !== u.id) continue;
+    if (live && g.deafId === id && id !== u.id) continue;
     sendTo(id, { t: 'chat', msg });
   }
   if (room.bot) botOnChat(room, msg);
